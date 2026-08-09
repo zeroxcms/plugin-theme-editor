@@ -605,8 +605,9 @@ independently configured App, put all six App values in that tenant's record:
 
 The plugin manifest declares these names as `tenantVars`. During CMS Connect,
 the latest host and SDK can seed a new tenant record from matching Worker
-environment values; existing tenant-specific values win. Replace the seeded
-values with the tenant's own App credentials before pressing **Connect**.
+environment values; existing tenant-specific values win. After the CMS shows
+the plugin as connected, edit the per-tenant values directly in **Admin →
+Plugins → Theme Editor → Tenant variables**. Blank values remove a variable.
 
 Worker-level values are optional defaults for this per-tenant setup. If every
 tenant has its own record, they do not need to be present on the Worker.

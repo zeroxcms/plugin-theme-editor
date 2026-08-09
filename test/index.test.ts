@@ -328,6 +328,37 @@ describe('plugin contract', () => {
     expect(enrolled.status).toBe(200);
     expect(tenants.store.has(`tenant:${cmsOrigin}`)).toBe(true);
 
+    const config = await plugin.fetch(new Request('https://plugin.example.com/__plugin/tenants/config', {
+      headers: {
+        'x-cms-tenant': cmsOrigin,
+        'x-plugin-secret': secret,
+      },
+    }), tenantEnv);
+    expect(config.status).toBe(200);
+    expect(await config.json()).toMatchObject({
+      ok: true,
+      tenant: cmsOrigin,
+      vars: {
+        GITHUB_APP_ID: '',
+        GITHUB_APP_PRIVATE_KEY: '',
+        GITHUB_APP_STATE_SECRET: '',
+      },
+    });
+
+    const updated = await plugin.fetch(new Request('https://plugin.example.com/__plugin/tenants/config', {
+      method: 'PUT',
+      headers: {
+        'content-type': 'application/json',
+        'x-cms-tenant': cmsOrigin,
+        'x-plugin-secret': secret,
+      },
+      body: JSON.stringify({ vars: { GITHUB_APP_ID: '123456', GITHUB_APP_SLUG: 'tenant-theme' } }),
+    }), tenantEnv);
+    expect(updated.status).toBe(200);
+    expect(JSON.parse(tenants.store.get(`tenant:${cmsOrigin}`) ?? '{}')).toMatchObject({
+      vars: { GITHUB_APP_ID: '123456', GITHUB_APP_SLUG: 'tenant-theme' },
+    });
+
     const revoked = await plugin.fetch(new Request('https://plugin.example.com/__plugin/tenants/revoke', {
       method: 'POST',
       headers: {

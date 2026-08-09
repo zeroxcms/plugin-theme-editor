@@ -1,4 +1,5 @@
 import {
+  handleTenantConfig,
   handleTenantEnroll,
   handleTenantRevoke,
   requireTenant,
@@ -40,6 +41,9 @@ export default {
     }
     if (path === '/__plugin/tenants/revoke') {
       return handleTenantRevoke(request, baseEnv, { pluginId: MANIFEST.id });
+    }
+    if (path === '/__plugin/tenants/config') {
+      return handleTenantConfig(request, tenantAuthEnv(baseEnv), { tenantVars: MANIFEST.tenantVars });
     }
     if (path === GITHUB_CALLBACK_PATH) {
       return handleGitHubAppCallback(request, baseEnv);
