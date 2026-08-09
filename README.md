@@ -21,7 +21,7 @@ Visual theme editing for 0xCMS. The first development slice can:
 - drag template sections into a new JSON `order`, and add another instance
   from the Liquid files available under the theme's `sections/` folder;
 - write those template edits back into the theme's own files with
-  `npm run theme:apply`, or publish them into the theme bucket;
+  `npm run theme:apply`, or publish them into the CMS media bucket;
 - clone a theme from GitHub and commit the templates back to it, without a
   `git` binary anywhere;
 - save through the host `/__cms/pages/:id` API, preserving normal CMS
@@ -43,7 +43,9 @@ loads — so the tests have to take the engine from the same place the browser
 does. It is a one-off, needed again only when the host upgrades its bundle. See
 [In-browser rendering](#in-browser-rendering).
 
-`npm run dev` runs on port `8798` and reads themes from the `THEMES` bucket. The
+`npm run dev` runs on port `8798` and reads themes from the host CMS
+`MEDIA_BUCKET`. The legacy `THEMES` binding remains supported while existing
+themes are migrated. The
 local `dev` scripts explicitly use `CMS_URL` and `PLUGIN_SECRET` from
 `.dev.vars` for admin authentication, so a stale or empty local `TENANTS` KV
 namespace does not need to be prepared first. If you invoke Wrangler directly,
@@ -135,7 +137,7 @@ CMS admin
   └─ /admin/plugins/theme-editor
        └─ available themes
             └─ /editor?theme=example-theme
-                 ├─ template manifest ─────────────▶ THEMES bucket
+                 ├─ template manifest ─────────────▶ host MEDIA_BUCKET (`themes/`)
                  ├─ page list + content metadata ──▶ /__cms
                  ├─ preview iframe ────────────────▶ empty frame, written by the
                  │                                    editor page's renderer from
@@ -401,22 +403,30 @@ only the Worker reads the theme's schema. The mode links carry the block their
 panel was built for and fall back to normal navigation when it no longer matches
 the selection, rather than showing a panel that describes another block.
 
-### The theme bucket
+### The host media bucket
 
-`THEMES` is the theme library. Themes are stored **per tenant**, under
-`t/<tenant-ref>/<theme-id>/`, so `t/9f86d081884c7d65/example-theme/templates/page.json`
-is that CMS's `example-theme` page template. The registry is the bucket listing
-rather than anything compiled into this Worker, so adding a theme is uploading a
-folder. Each theme names itself in its own `theme-manifest.json`.
+The host CMS `MEDIA_BUCKET` is also the theme library. New themes are stored
+under a dedicated `themes/` prefix and **per tenant**, under
+`themes/t/<tenant-ref>/<theme-id>/`, so
+`themes/t/9f86d081884c7d65/example-theme/templates/page.json` is that CMS's
+`example-theme` page template. The registry is the bucket listing rather than
+anything compiled into this Worker, so adding a theme is uploading a folder.
+Each theme names itself in its own `theme-manifest.json`.
+
+During migration, the plugin reads the media bucket first and keeps legacy-only
+themes from `THEMES` visible and editable. If the same theme id exists in both,
+the media copy wins; GitHub clones, uploads, and new edits always write to
+`MEDIA_BUCKET`. After the old objects have been copied or retired, remove the
+legacy binding.
 
 ```text
-cms-themes/
-  t/9f86d081884c7d65/     ← one connected CMS
+worker-cms-media/
+  themes/t/9f86d081884c7d65/     ← one connected CMS
     example-theme/        ← one of its themes
       layout/ sections/ snippets/ templates/ assets/
       theme-manifest.json
     studio-minimal/       ← another
-  t/3b7c9a12ef4d5061/     ← a different CMS, its own themes
+  themes/t/3b7c9a12ef4d5061/     ← a different CMS, its own themes
 ```
 
 The prefix is the isolation boundary, not a naming convenience. One bucket
@@ -455,31 +465,41 @@ npm run theme:push
 ```
 
 The upload goes through the plugin rather than the R2 API, so the same command
-fills Miniflare's local R2 under `wrangler dev` and a real bucket in
-production. It sends text sources as UTF-8 and images/fonts as base64 bytes,
-and the Worker regenerates `theme-manifest.json` from the files accepted. With
-no bucket bound, the local registry (or the legacy theme staged under
+fills Miniflare's local R2 under `wrangler dev` and the host media bucket in
+production. It sends text sources as UTF-8 and images/fonts as base64 bytes, and
+the Worker regenerates `theme-manifest.json` from the files accepted. With no
+bucket bound, the local registry (or the legacy theme staged under
 `.dist/views/theme/`) supplies the available themes.
 
 R2 supports multiple themes automatically: run `theme:push` once per checkout
 with a different `THEME_ID`, or clone/upload more folders through the dashboard.
-The Worker lists the bucket's top-level theme ids and shows them alongside any
-local registry entries; duplicate ids use the bucket copy.
+The Worker lists the tenant-scoped theme ids and shows them alongside any local
+registry entries; duplicate ids use the bucket copy.
 
-The R2 binding is already declared in `wrangler.toml`:
+The plugin binds the same R2 bucket as `worker-cms`:
 
 ```toml
+[[r2_buckets]]
+binding = "MEDIA_BUCKET"
+bucket_name = "worker-cms-media"
+
+# Keep this only while migrating an older standalone theme bucket.
 [[r2_buckets]]
 binding = "THEMES"
 bucket_name = "cms-themes"
 ```
 
-For a connected tenant, the effective object prefix is
-`t/<tenant-ref>/<theme-id>/`; the tenant prefix is derived from the authenticated
-CMS request and cannot be supplied by an upload caller. A theme can therefore
+For a connected tenant, the effective media-bucket object prefix is
+`themes/t/<tenant-ref>/<theme-id>/`; the tenant prefix is derived from the
+authenticated CMS request and cannot be supplied by an upload caller. A theme can therefore
 be added either by `theme:push`, by the dashboard's GitHub clone flow, or by
 placing the same allowed files under that R2 prefix. The root must contain (or
 the importer will generate) `theme-manifest.json`.
+
+Older standalone themes use `t/<tenant-ref>/<theme-id>/` in `THEMES` (or an
+unprefixed theme folder for the legacy single-tenant install). They remain
+available while both bindings are present, so the migration can be performed
+incrementally.
 
 When the plugin is enrolled as a multi-tenant connection, pass the CMS origin
 and the dedicated registration secret used by that connection:
@@ -538,8 +558,10 @@ them**, as plugin state under the key `github.connection` (see
 CMS hosts, so a record kept here would outlive the host it describes, stay
 invisible to that host's admins, and be readable by whoever operates the
 plugin. The App's own credentials — private key, client secret, state secret —
-are plugin-global identity and stay in this Worker's secrets. Nothing secret
-goes into plugin state; the host keeps it in D1, which is plaintext at rest.
+stay in this Worker's secrets by default. Nothing secret goes into plugin
+state; the manifest's explicit `tenantVars` opt-in is the separate path for
+copying selected values into a tenant KV overlay. The host keeps plugin state
+in D1, which is plaintext at rest.
 
 Installs made before this moved host-side are read once from the legacy
 `GITHUB_CONNECTIONS` KV namespace and written through to the host, so that
@@ -565,7 +587,8 @@ integration:
    secret. Leave **Redirect on update** off; **Manage repositories** opens
    GitHub in a new tab and the dashboard sees the new selection when reloaded.
 
-No KV namespace is needed for the connection — the CMS holds it. Put the
+The GitHub installation connection itself is held by the CMS, but the plugin
+still uses its `TENANTS` KV registry for multi-tenant authentication. Put the
 non-secret App identity in `[vars]`:
 
 ```toml
@@ -587,6 +610,15 @@ Paste the complete downloaded PEM, including its `BEGIN`/`END` lines, for
 `GITHUB_APP_PRIVATE_KEY`. The Worker accepts GitHub's PKCS#1 download format as
 well as PKCS#8. Use an independently generated random value of at least 32
 characters for `GITHUB_APP_STATE_SECRET`.
+
+The manifest declares `GITHUB_APP_ID`, `GITHUB_APP_SLUG`,
+`GITHUB_APP_CLIENT_ID`, and `GITHUB_APP_CLIENT_SECRET` as `tenantVars`. When
+the CMS admin uses **Connect** on the plugin edit page, the CMS sends those
+names with the enrollment ticket; the SDK copies the current Worker values into
+that CMS's `tenant:<origin>` KV record after the ticket is redeemed. Existing
+tenant-specific values win on rotation. This intentionally makes the client
+secret available through tenant KV, which is operator-readable; remove it from
+`tenantVars` if the credential should remain deployment-wide only.
 
 The connect request originates inside an authenticated CMS admin request and
 places the CMS tenant id, acting user id, expiry, and random nonce in an
@@ -612,21 +644,28 @@ uninstall the App on GitHub.
 
 #### Personal-token fallback
 
-Existing deployments can continue using a fine-grained personal token with
-**Contents: read and write**:
+The manual fallback uses a fine-grained personal token with **Contents: read and
+write**. Put it in the connected tenant's `TENANTS` KV record, under `vars`:
 
-```bash
-npx wrangler secret put GITHUB_TOKEN
+```json
+{
+  "secret": "pairwise-plugin-secret",
+  "vars": {
+    "GITHUB_TOKEN": "github_pat_…"
+  }
+}
 ```
+
+The plugin still accepts a Worker-level `GITHUB_TOKEN` as a compatibility
+fallback for a single-tenant deployment, but a tenant `vars.GITHUB_TOKEN`
+overrides it after tenant authentication.
 
 If a tenant has a connected GitHub App, the installation always wins; the
 plugin does not silently fall back to a broader deployment token when that
 installation expires, is suspended, or loses repository access.
 
-For a multi-tenant Worker that cannot yet use the GitHub App, a tenant-specific
-`GITHUB_TOKEN` may still be placed in that tenant record's `vars`. KV values
-can be read back by operators, unlike Worker secrets, which is why the GitHub
-App installation is the preferred multi-tenant path.
+KV values can be read back by operators, unlike Worker secrets, which is why the
+GitHub App installation is the preferred path when it is available.
 
 Without an App installation or fallback token the dashboard says so and refuses
 before making any GitHub request; the same is true with no bucket to clone

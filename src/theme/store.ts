@@ -31,7 +31,9 @@ export function isWritable(store: ThemeStore): store is WritableThemeStore {
 }
 
 /**
- * Themes are stored per tenant, under `t/<tenant-ref>/<theme-id>/<path>`.
+ * Themes are stored per tenant, under `t/<tenant-ref>/<theme-id>/<path>` by
+ * the legacy theme bucket, or under `themes/t/<tenant-ref>/<theme-id>/<path>`
+ * when the store is backed by the host CMS media bucket.
  *
  * One bucket serves every CMS this Worker is connected to, and R2 has no
  * per-prefix access control, so this prefix IS the isolation boundary: without
@@ -107,6 +109,8 @@ export interface ThemeScope {
   tenantRef?: string;
   /** True for the env-fallback tenant, which keeps the unprefixed layout. */
   legacy?: boolean;
+  /** Optional root used when themes share the host's general-purpose bucket. */
+  rootPrefix?: string;
 }
 
 /**
@@ -123,13 +127,15 @@ export function isReservedThemeId(themeId: string): boolean {
 
 /**
  * Key prefix for a scope: `t/<ref>/`, or none for the legacy single-tenant
- * install. An unidentified tenant also gets none rather than a namespace of
- * its own — callers reach this only through authenticated requests, so a
- * missing ref means the legacy install.
+ * install, optionally nested below a bucket root such as `themes/`. An
+ * unidentified tenant also gets none rather than a namespace of its own —
+ * callers reach this only through authenticated requests, so a missing ref
+ * means the legacy install.
  */
 export function themePrefix(scope: ThemeScope): string {
-  if (scope.legacy || !scope.tenantRef) return '';
-  return `${TENANT_KEY_PREFIX}/${scope.tenantRef}/`;
+  const root = scope.rootPrefix?.replace(/^\/+|\/+$/g, '') || '';
+  if (scope.legacy || !scope.tenantRef) return root ? `${root}/` : '';
+  return `${root ? `${root}/` : ''}${TENANT_KEY_PREFIX}/${scope.tenantRef}/`;
 }
 
 /**

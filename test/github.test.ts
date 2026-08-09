@@ -247,6 +247,30 @@ describe('GitHub theme source', () => {
     expect(api.calls.some((call) => call.method !== 'GET')).toBe(false);
   });
 
+  it('clones into the host media bucket when both bindings are present', async () => {
+    const MEDIA_BUCKET = bucket();
+    const THEMES = bucket();
+    gitHub({
+      'views/templates/page.json': PAGE_JSON,
+      'views/assets/logo.png': 'not really a png, but the GitHub fixture is text',
+    });
+
+    const response = await plugin.fetch(
+      adminRequest('/__plugin/admin/github', {
+        url: 'https://github.com/owner/website',
+        branch: 'main',
+        path: 'views',
+        theme_id: 'website',
+      }),
+      env({ MEDIA_BUCKET, THEMES, GITHUB_TOKEN: TOKEN }),
+    );
+
+    expect(response.status).toBe(200);
+    expect(MEDIA_BUCKET.store.has('themes/website/templates/page.json')).toBe(true);
+    expect(MEDIA_BUCKET.store.has('themes/website/theme-manifest.json')).toBe(true);
+    expect(THEMES.store.size).toBe(0);
+  });
+
   it('commits the theme templates back to the branch it came from', async () => {
     const THEMES = bucket({
       'website/theme-manifest.json': JSON.stringify({

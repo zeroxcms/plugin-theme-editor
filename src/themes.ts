@@ -9,6 +9,8 @@ import {
   type ThemeStore,
 } from './theme/store';
 
+export type ThemeBucketSource = 'media' | 'legacy';
+
 export interface ThemeDefinition {
   id: string;
   name: string;
@@ -23,51 +25,93 @@ export interface ThemeDefinition {
   assetPrefix: string;
   /** Where the theme's files live, and whether the Worker may write them. */
   storage: 'asset' | 'bucket';
+  /** Which R2 binding supplied a bucket-backed theme during the migration. */
+  bucketSource?: ThemeBucketSource;
   /** Set when the theme was cloned from GitHub, so it can be pushed back. */
   repo: GitHubRepo | null;
 }
 
 /**
- * The bucket is the root of the theme library: every top-level folder is a
- * theme, so publishing one is uploading a folder rather than changing this
- * Worker. Local development can stage one legacy theme at `.dist/views/theme/`
- * or a registry of checkouts at `.dist/views/themes/<id>/`.
+ * The host CMS media bucket is the primary theme store. `THEMES` remains a
+ * compatibility fallback for installations that have not moved their data or
+ * binding yet; new writes always choose the host bucket when it is present.
+ */
+export function themeBucket(
+  env: PluginEnv,
+  source: ThemeBucketSource | 'primary' = 'primary',
+): R2Bucket | undefined {
+  if (source === 'media') return env.MEDIA_BUCKET;
+  if (source === 'legacy') return env.THEMES;
+  return env.MEDIA_BUCKET ?? env.THEMES;
+}
+
+/**
+ * The bucket is the root of the legacy theme library, while the host media
+ * bucket keeps the same layout below `themes/`: every scoped folder is a theme,
+ * so publishing one is uploading a folder rather than changing this Worker.
+ * Local development can stage one legacy theme at `.dist/views/theme/` or a
+ * registry of checkouts at `.dist/views/themes/<id>/`.
  */
 export async function availableThemes(env: PluginEnv): Promise<ThemeDefinition[]> {
   const local = await availableLocalThemes(env);
-  const ids = env.THEMES
-    ? await bucketThemeIds(env.THEMES, themeScope(env))
-    : [];
-  const bucketThemes = await Promise.all(ids.map(async (id) => {
-    const meta = await themeMetadata(new R2ThemeStore(env.THEMES as R2Bucket, id, themeScope(env)));
-    return {
-      id,
-      name: meta.name || humanize(id),
-      description: meta.description || 'A theme stored in the theme bucket.',
-      descriptionKey: meta.description ? undefined : 'plugins.theme-editor.themes.description_bucket',
-      source: meta.repo
-        ? `${meta.repo.owner}/${meta.repo.repo}@${meta.repo.branch}`
-        : `Bucket ${id}/`,
-      status: meta.repo ? 'GitHub' : 'Bucket',
-      statusKey: meta.repo
-        ? 'plugins.theme-editor.themes.status_github'
-        : 'plugins.theme-editor.themes.status_bucket',
-      assetPrefix: '',
-      storage: 'bucket' as const,
-      repo: meta.repo,
-    };
-  }));
+  const bucketThemes = await availableBucketThemes(env);
 
-  // A bucket and local registry are independent sources. R2 wins on a
+  // Bucket sources and the local registry are independent sources. R2 wins on a
   // duplicate id so an explicitly published theme cannot be shadowed by a
-  // stale local checkout. The legacy fallback is retained for empty buckets
-  // and for deployments that have no generated local catalog.
+  // stale local checkout. The legacy bucket is also retained for legacy-only
+  // themes while its objects are being migrated.
   if (bucketThemes.length > 0) {
     const bucketIds = new Set(bucketThemes.map((theme) => theme.id));
     return [...bucketThemes, ...local.themes.filter((theme) => !bucketIds.has(theme.id))];
   }
   if (local.catalogFound) return local.themes;
   return availableDevelopmentTheme(env);
+}
+
+/**
+ * Read the media bucket first, then retain any legacy-only themes until an
+ * operator has migrated them. A duplicate id in both buckets deliberately
+ * resolves to the media copy.
+ */
+async function availableBucketThemes(env: PluginEnv): Promise<ThemeDefinition[]> {
+  const sources: ThemeBucketSource[] = [
+    ...(env.MEDIA_BUCKET ? ['media' as const] : []),
+    ...(env.THEMES ? ['legacy' as const] : []),
+  ];
+  const themes: ThemeDefinition[] = [];
+  const seen = new Set<string>();
+  for (const source of sources) {
+    const bucket = themeBucket(env, source);
+    if (!bucket) continue;
+    const ids = await bucketThemeIds(bucket, themeScope(env, source));
+    for (const id of ids) {
+      if (seen.has(id)) continue;
+      const meta = await themeMetadata(new R2ThemeStore(bucket, id, themeScope(env, source)));
+      themes.push({
+        id,
+        name: meta.name || humanize(id),
+        description: meta.description || (source === 'media'
+          ? 'A theme stored in the CMS media bucket.'
+          : 'A theme stored in the legacy theme bucket.'),
+        descriptionKey: meta.description
+          ? undefined
+          : source === 'media' ? 'plugins.theme-editor.themes.description_bucket' : undefined,
+        source: meta.repo
+          ? `${meta.repo.owner}/${meta.repo.repo}@${meta.repo.branch}`
+          : `Bucket ${id}/`,
+        status: meta.repo ? 'GitHub' : 'Bucket',
+        statusKey: meta.repo
+          ? 'plugins.theme-editor.themes.status_github'
+          : 'plugins.theme-editor.themes.status_bucket',
+        assetPrefix: '',
+        storage: 'bucket',
+        bucketSource: source,
+        repo: meta.repo,
+      });
+      seen.add(id);
+    }
+  }
+  return themes;
 }
 
 /** A clean production build contains no local theme, even when its bucket is empty. */
@@ -167,17 +211,20 @@ export async function themeFromId(
  * request authenticated as, so a theme can never be addressed across tenants:
  * the ref is not a caller-supplied value.
  */
-export function themeScope(env: PluginEnv): ThemeScope {
+export function themeScope(env: PluginEnv, source: ThemeBucketSource | 'primary' = 'primary'): ThemeScope {
   return {
     tenantRef: env.CMS_TENANT_REF?.trim() || undefined,
     legacy: env.CMS_TENANT_LEGACY === '1',
+    rootPrefix: (source === 'media' || (source === 'primary' && env.MEDIA_BUCKET)) ? 'themes' : undefined,
   };
 }
 
 /** The store a theme reads through, writable only when it lives in the bucket. */
 export function themeStore(env: PluginEnv, theme: ThemeDefinition): ThemeStore {
-  return theme.storage === 'bucket' && env.THEMES
-    ? new R2ThemeStore(env.THEMES, theme.id, themeScope(env))
+  const source = theme.bucketSource ?? 'primary';
+  const bucket = themeBucket(env, source);
+  return theme.storage === 'bucket' && bucket
+    ? new R2ThemeStore(bucket, theme.id, themeScope(env, source))
     : new AssetThemeStore(env.VIEWS, theme.assetPrefix);
 }
 

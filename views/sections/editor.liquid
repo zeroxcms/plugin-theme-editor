@@ -73,7 +73,7 @@
               data-confirm="{% if publishTarget != blank %}{{ "plugins.theme-editor.editor.publish_confirm_push" | t: "Write these changes into the theme and commit them to {target}?" | replace: "{target}", publishTarget }}{% else %}{{ "plugins.theme-editor.editor.publish_confirm" | t: "Write these changes into the theme?" }}{% endif %}">
           <input type="hidden" name="theme" value="{{ themeId }}">
           <button type="submit"
-                  title="{% if publishTarget != blank %}{{ "plugins.theme-editor.editor.publish_title_push" | t: "Publish and push to {target}" | replace: "{target}", publishTarget }}{% else %}{{ "plugins.theme-editor.editor.publish_title" | t: "Publish to the theme bucket" }}{% endif %}"
+                  title="{% if publishTarget != blank %}{{ "plugins.theme-editor.editor.publish_title_push" | t: "Publish and push to {target}" | replace: "{target}", publishTarget }}{% else %}{{ "plugins.theme-editor.editor.publish_title" | t: "Publish to the CMS media bucket" }}{% endif %}"
                   class="inline-flex h-10 items-center justify-center rounded-lg bg-indigo-600 px-4 text-sm font-semibold text-white hover:bg-indigo-700">
             {% if publishTarget != blank %}{{ "plugins.theme-editor.editor.publish_push" | t: "Publish & push" }}{% else %}{{ "plugins.theme-editor.editor.publish" | t: "Publish" }}{% endif %}
             <span class="ml-2 inline-flex items-center rounded-full bg-indigo-500 px-2 text-xs"

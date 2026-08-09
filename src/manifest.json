@@ -4,6 +4,12 @@
   "version": "0.1.0",
   "i18n": true,
   "autoTenant": true,
+  "tenantVars": [
+    "GITHUB_APP_ID",
+    "GITHUB_APP_SLUG",
+    "GITHUB_APP_CLIENT_ID",
+    "GITHUB_APP_CLIENT_SECRET"
+  ],
   "nav": [
     {
       "label": "Theme Editor",

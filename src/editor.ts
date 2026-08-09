@@ -59,6 +59,7 @@ import {
   availableThemes,
   themeEditorHref,
   themeFromId,
+  themeBucket,
   themeScope,
   themeStore,
   type ThemeDefinition,
@@ -295,7 +296,7 @@ async function addThemePage(env: PluginEnv, url: URL): Promise<Response> {
 
   return adminView(env.VIEWS, 'Theme Editor', 'add', {
     title: 'Add theme',
-    description: 'Prepare a local theme for development or import it into the R2 theme bucket.',
+    description: 'Prepare a local theme for development or import it into the CMS media bucket.',
     action: `${ADMIN_BASE}/add`,
     backHref: ADMIN_BASE,
     sourcePath,
@@ -1000,7 +1001,9 @@ async function cloneThemeFromGitHub(request: Request, env: PluginEnv): Promise<R
       return githubResult(request, false, `No theme files found under ${repo.path || 'the repository root'}.`);
     }
 
-    const store = new R2ThemeStore(env.THEMES as R2Bucket, themeId, themeScope(env));
+    const bucket = themeBucket(env);
+    if (!bucket) return githubResult(request, false, 'No CMS media bucket is bound.');
+    const store = new R2ThemeStore(bucket, themeId, themeScope(env));
     for (const file of files) {
       if (typeof file.content === 'string') await store.write(file.path, file.content);
       else await store.writeBytes(file.path, file.content);
@@ -1037,7 +1040,8 @@ async function deleteTheme(request: Request, env: PluginEnv): Promise<Response> 
   const theme = await themeFromId(env, formString(form.get('theme')) || null);
   if (!theme) return githubResult(request, false, 'Theme not found.');
 
-  if (theme.storage !== 'bucket' || !env.THEMES) {
+  const bucket = themeBucket(env, theme.bucketSource ?? 'primary');
+  if (theme.storage !== 'bucket' || !bucket) {
     return githubResult(
       request,
       false,
@@ -1048,7 +1052,11 @@ async function deleteTheme(request: Request, env: PluginEnv): Promise<Response> 
     return githubResult(request, false, `Type ${theme.id} to confirm deleting it.`);
   }
 
-  const removed = await deleteBucketTheme(env.THEMES, theme.id, themeScope(env));
+  const removed = await deleteBucketTheme(
+    bucket,
+    theme.id,
+    themeScope(env, theme.bucketSource ?? 'primary'),
+  );
   // Best effort, and deliberately after the files: an override layer with no
   // theme is inert, while a theme whose files were kept because its overrides
   // could not be cleared would still be listed and still be broken.
@@ -1112,12 +1120,12 @@ async function pushThemeToGitHub(request: Request, env: PluginEnv): Promise<Resp
   }
 }
 
-/** GitHub work needs either an App installation or a PAT, plus an R2 bucket. */
+/** GitHub work needs either an App installation or a PAT, plus the CMS media bucket. */
 async function gitHubClient(env: PluginEnv): Promise<{ client: GitHubClient } | Response> {
-  if (!env.THEMES) {
+  if (!themeBucket(env)) {
     return Response.json({
       ok: false,
-      message: 'No themes bucket is bound, so there is nowhere to put a cloned theme.',
+      message: 'No CMS media bucket is bound, so there is nowhere to put a cloned theme.',
     }, { status: 503 });
   }
   try {
@@ -1125,8 +1133,8 @@ async function gitHubClient(env: PluginEnv): Promise<{ client: GitHubClient } | 
     if (!access) {
       return Response.json({
         ok: false,
-        message: 'Connect GitHub from the theme dashboard, or set `GITHUB_TOKEN` with '
-          + '`wrangler secret put GITHUB_TOKEN` (Contents: read and write).',
+        message: 'Connect GitHub from the theme dashboard, or add `GITHUB_TOKEN` to this '
+          + 'tenant\'s TENANTS KV `vars` (Contents: read and write).',
       }, { status: 503 });
     }
     return { client: new GitHubClient(access.token) };
@@ -1188,10 +1196,10 @@ function themeMetaFrom(existing: string | Uint8Array | undefined): Record<string
 }
 
 async function uploadTheme(request: Request, env: PluginEnv, url: URL): Promise<Response> {
-  if (!env.THEMES) {
+  if (!themeBucket(env)) {
     return Response.json({
       ok: false,
-      message: 'No themes bucket is bound. Add an [[r2_buckets]] binding named THEMES.',
+      message: 'No CMS media bucket is bound. Add an [[r2_buckets]] binding named MEDIA_BUCKET.',
     }, { status: 503 });
   }
   const themeId = (url.searchParams.get('theme') || '').trim();
@@ -1204,7 +1212,7 @@ async function uploadTheme(request: Request, env: PluginEnv, url: URL): Promise<
     return Response.json({ ok: false, message: 'Expected a { path: source } object.' }, { status: 400 });
   }
 
-  const store = new R2ThemeStore(env.THEMES, themeId, themeScope(env));
+  const store = new R2ThemeStore(themeBucket(env) as R2Bucket, themeId, themeScope(env));
   const written: string[] = [];
   let manifestMeta: Record<string, unknown> = {};
   for (const [path, source] of Object.entries(files)) {
@@ -1276,7 +1284,7 @@ async function publishTheme(request: Request, env: PluginEnv): Promise<Response>
     return Response.json({
       ok: false,
       message: 'This theme is served from an immutable asset bundle. '
-        + 'Bind a themes bucket, or run `npm run theme:apply` where it is checked out.',
+        + 'Bind the CMS media bucket, or run `npm run theme:apply` where it is checked out.',
     }, { status: 409 });
   }
 
@@ -1351,7 +1359,7 @@ async function publishTheme(request: Request, env: PluginEnv): Promise<Response>
     commit,
     message: commit
       ? `Published ${published.length} template(s) and pushed to ${target} (${commit.slice(0, 7)}).`
-      : `Published ${published.length} template(s) to the theme bucket.`,
+      : `Published ${published.length} template(s) to the CMS media bucket.`,
   });
 }
 

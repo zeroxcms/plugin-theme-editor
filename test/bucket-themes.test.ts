@@ -176,6 +176,47 @@ afterEach(() => {
 });
 
 describe('bucket-backed themes', () => {
+  it('uses the host media bucket under the isolated themes prefix', async () => {
+    const ref = await tenantRef('https://cms.example.com');
+    const MEDIA_BUCKET = bucket(prefixed(`themes/t/${ref}/`, themeFiles('portfolio')));
+    const pluginEnv = env({
+      MEDIA_BUCKET,
+      CMS_TENANT_REF: ref,
+      CMS_TENANT_LEGACY: undefined,
+    });
+
+    const themes = await availableThemes(pluginEnv);
+    expect(themes.map((theme) => theme.id)).toEqual(['portfolio']);
+
+    const store = themeStore(pluginEnv, themes[0]);
+    expect(await store.read('/templates/page.json')).toBe(PAGE_TEMPLATE);
+    await (store as unknown as { write(path: string, content: string): Promise<void> })
+      .write('/templates/extra.json', '{}');
+    expect(MEDIA_BUCKET.store.has(`themes/t/${ref}/portfolio/templates/extra.json`)).toBe(true);
+  });
+
+  it('keeps legacy-only themes readable while the media bucket is primary', async () => {
+    const ref = await tenantRef('https://cms.example.com');
+    const MEDIA_BUCKET = bucket(prefixed(`themes/t/${ref}/`, themeFiles('portfolio')));
+    const THEMES = bucket(prefixed(`t/${ref}/`, {
+      ...themeFiles('portfolio'),
+      ...themeFiles('legacy-only'),
+    }));
+    const pluginEnv = env({
+      MEDIA_BUCKET,
+      THEMES,
+      CMS_TENANT_REF: ref,
+      CMS_TENANT_LEGACY: undefined,
+    });
+
+    const themes = await availableThemes(pluginEnv);
+    expect(themes.map((theme) => theme.id)).toEqual(['portfolio', 'legacy-only']);
+    expect(themes.find((theme) => theme.id === 'portfolio')?.bucketSource).toBe('media');
+    const legacy = themes.find((theme) => theme.id === 'legacy-only');
+    expect(legacy?.bucketSource).toBe('legacy');
+    expect(await themeStore(pluginEnv, legacy!).read('/templates/page.json')).toBe(PAGE_TEMPLATE);
+  });
+
   it('reads the theme library from the bucket, one folder per theme', async () => {
     const THEMES = bucket({ ...themeFiles('example-theme'), ...themeFiles('studio-minimal') });
     const themes = await availableThemes(env({ THEMES }));

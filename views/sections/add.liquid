@@ -51,8 +51,8 @@
           <pre class="mt-3 overflow-x-auto rounded-lg bg-gray-900 px-3 py-2 text-xs leading-relaxed text-white"><code>{{ localCommand }}</code></pre>
         </div>
         <div>
-          <h3 class="text-sm font-semibold text-gray-900">{{ "plugins.theme-editor.add.r2_title" | t: "R2 bucket" }}</h3>
-          <p class="mt-1 text-sm text-gray-600">{{ "plugins.theme-editor.add.r2_description" | t: "Uploads the theme into the tenant-scoped THEMES bucket." }}</p>
+          <h3 class="text-sm font-semibold text-gray-900">{{ "plugins.theme-editor.add.r2_title" | t: "CMS media bucket" }}</h3>
+          <p class="mt-1 text-sm text-gray-600">{{ "plugins.theme-editor.add.r2_description" | t: "Uploads the theme into the tenant-scoped themes/ prefix in the CMS media bucket." }}</p>
           <pre class="mt-3 overflow-x-auto rounded-lg bg-gray-900 px-3 py-2 text-xs leading-relaxed text-white"><code>{{ pushCommand }}</code></pre>
           <p class="mt-2 text-xs text-gray-500">{{ "plugins.theme-editor.add.r2_secret_help" | t: "For a multi-tenant Worker, also set CMS_TENANT and the registered PLUGIN_SECRET." }}</p>
         </div>

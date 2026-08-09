@@ -43,7 +43,7 @@
                 {{ "plugins.theme-editor.themes.manage_repositories" | t: "Manage repositories" }}
               </a>
               <form method="post" action="{{ githubDisconnectAction }}"
-                    data-confirm="{{ "plugins.theme-editor.themes.confirm_disconnect" | t: "Disconnect GitHub from this CMS? Existing themes remain in the theme bucket." }}">
+                    data-confirm="{{ "plugins.theme-editor.themes.confirm_disconnect" | t: "Disconnect GitHub from this CMS? Existing themes remain in the CMS media bucket." }}">
                 <button type="submit"
                         class="inline-flex h-10 items-center justify-center rounded-lg border border-gray-300 bg-white px-4 text-sm font-semibold text-gray-700 hover:bg-gray-50">
                   {{ "plugins.theme-editor.themes.disconnect" | t: "Disconnect" }}
@@ -140,7 +140,7 @@
         </form>
         {% unless hasGitHubToken %}
           <p class="mt-4 rounded-lg bg-amber-50 px-4 py-3 text-sm text-amber-700">
-            {{ "plugins.theme-editor.themes.configure_prefix" | t: "Configure the GitHub App, or set " }}<code>GITHUB_TOKEN</code>{{ "plugins.theme-editor.themes.configure_suffix" | t: " as a Worker secret for the manual fallback." }}
+            {{ "plugins.theme-editor.themes.configure_prefix" | t: "Configure the GitHub App, or add " }}<code>GITHUB_TOKEN</code>{{ "plugins.theme-editor.themes.configure_suffix" | t: " in this tenant's TENANTS KV vars for the manual fallback." }}
           </p>
         {% endunless %}
       {% endif %}

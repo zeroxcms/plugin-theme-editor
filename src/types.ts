@@ -8,7 +8,9 @@ export interface PluginEnv extends CmsClientEnv {
   TENANT_ENROLL_ORIGINS?: string;
   /** Per-template editor overrides; reads degrade to defaults when unbound. */
   THEME_OVERRIDES?: KVNamespace;
-  /** Theme library root: one folder per theme, writable by this Worker. */
+  /** Host CMS media bucket used as the theme library, writable by this Worker. */
+  MEDIA_BUCKET?: R2Bucket;
+  /** Legacy standalone theme library; kept for existing deployments. */
   THEMES?: R2Bucket;
   /** Fine-grained GitHub token (Contents: read and write) for theme sync. */
   GITHUB_TOKEN?: string;

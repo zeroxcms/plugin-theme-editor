@@ -3,8 +3,8 @@ main = "src/index.ts"
 compatibility_date = "2026-07-14"
 compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]
 
-# Plugin admin views live directly under views/. Production themes live in the
-# THEMES bucket and are not generated as part of deployment.
+# Plugin admin views live directly under views/. Production themes are stored in
+# the host CMS media bucket and are not generated as part of deployment.
 [assets]
 directory = "./.dist/views"
 binding = "VIEWS"
@@ -21,11 +21,16 @@ binding = "CF_VERSION_METADATA"
 # GITHUB_APP_SLUG = "eventuai-theme-editor"
 # GITHUB_APP_CLIENT_ID = "Iv23li3rHFYFrjmqLsk5"
 
-# The theme library. The bucket is the root: every top-level folder is a theme,
-# so `example-theme/templates/page.json` is that theme's page template.
-# Unlike the asset bundle this Worker can write it, which is what lets a
-# deployed editor publish. `wrangler dev` simulates it locally, and
-# `npm run theme:push` can fill it.
+# The primary theme library is the same R2 bucket bound to worker-cms as
+# MEDIA_BUCKET. Theme objects use a `themes/` prefix so they do not mix with
+# user-uploaded media. This Worker can write it, which is what lets a deployed
+# editor import and publish themes without a host worker change.
+[[r2_buckets]]
+binding = "MEDIA_BUCKET"
+bucket_name = "worker-cms-media"
+
+# Legacy standalone theme bucket. Keep this binding while existing `THEMES`
+# data is migrated; new writes always prefer MEDIA_BUCKET.
 [[r2_buckets]]
 binding = "THEMES"
 bucket_name = "cms-themes"

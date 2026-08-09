@@ -1366,7 +1366,7 @@ describe('theme editor routes', () => {
       publishTarget: '',
     });
     expect(bucketOnly).toContain('action="/admin/plugins/theme-editor/publish"');
-    expect(bucketOnly).toContain('Publish to the theme bucket');
+    expect(bucketOnly).toContain('Publish to the CMS media bucket');
     expect(bucketOnly).not.toContain('push');
 
     const nothingPending = await renderEditorSection({
