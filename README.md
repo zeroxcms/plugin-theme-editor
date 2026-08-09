@@ -568,10 +568,11 @@ namespace drains as tenants use the editor and can then be unbound.
 Create a GitHub App under the account or organisation that will own the
 integration:
 
-1. Set the callback URL to the plugin Worker's public origin plus
+1. Set the callback URL to the **plugin Worker's public origin** plus
    `/__plugin/github/callback`, for example
    `https://worker-cms-plugin-theme-editor.example.workers.dev/__plugin/github/callback`.
-   This is deliberately the Worker endpoint, not the CMS admin URL.
+   Use the plugin domain, not the CMS admin domain: GitHub redirects directly
+   to the plugin Worker, which then completes the connection for the CMS.
 2. Enable **Request user authorization (OAuth) during installation**. The
    callback uses that short-lived user authorization to verify that the person
    returning from GitHub can really access the installation id; GitHub warns
