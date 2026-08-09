@@ -274,6 +274,7 @@ describe('plugin contract', () => {
       id: string;
       autoTenant: boolean;
       i18n: boolean;
+      tenantVars: string[];
       nav: Array<{ href: string }>;
       assets: Array<{ path: string }>;
       contentTypes: { readTypes: string[]; writeTypes: string[] };
@@ -281,6 +282,14 @@ describe('plugin contract', () => {
     expect(manifest.id).toBe('theme-editor');
     expect(manifest.autoTenant).toBe(true);
     expect(manifest.i18n).toBe(true);
+    expect(manifest.tenantVars).toEqual([
+      'GITHUB_APP_ID',
+      'GITHUB_APP_SLUG',
+      'GITHUB_APP_PRIVATE_KEY',
+      'GITHUB_APP_CLIENT_ID',
+      'GITHUB_APP_CLIENT_SECRET',
+      'GITHUB_APP_STATE_SECRET',
+    ]);
     expect(manifest.nav[0]?.href).toBe('');
     expect(manifest.assets).toEqual([
       { path: '/assets/theme-editor.js', label: 'Theme editor local block composer' },

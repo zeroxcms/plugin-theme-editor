@@ -161,15 +161,22 @@ export async function handleGitHubAppCallback(
     return new Response('GET required.', { status: 405, headers: noStoreHeaders() });
   }
   const url = new URL(request.url);
-  const { config, message } = githubAppConfiguration(baseEnv);
-  if (!config) return callbackError(message || 'The GitHub App is not configured.', 503);
+  const stateValue = url.searchParams.get('state') ?? '';
+  // The tenant id is only a routing hint until the HMAC is verified. We need
+  // the hint first because each tenant can have a different state secret.
+  const tenantId = untrustedStateTenantId(stateValue);
+  if (!tenantId) return callbackError('The GitHub connection request is invalid or has expired.', 400);
 
-  const state = await verifyState(url.searchParams.get('state') ?? '', config.stateSecret);
-  if (!state) return callbackError('The GitHub connection request is invalid or has expired.', 400);
-
-  const tenant = await tenantById(tenantAuthEnv(baseEnv), state.tenantId);
+  const tenant = await tenantById(tenantAuthEnv(baseEnv), tenantId);
   if (!tenant) return callbackError('The CMS tenant is no longer connected.', 403);
   const env = tenantClientEnv(baseEnv, tenant) as PluginEnv;
+  const { config, message } = githubAppConfiguration(env);
+  if (!config) return callbackError(message || 'The GitHub App is not configured for this CMS.', 503);
+
+  const state = await verifyState(stateValue, config.stateSecret);
+  if (!state || state.tenantId !== tenant.id) {
+    return callbackError('The GitHub connection request is invalid or has expired.', 400);
+  }
 
   const githubFailure = url.searchParams.get('error_description') || url.searchParams.get('error');
   if (githubFailure) return redirectToTenant(tenant, `GitHub connection was not completed: ${githubFailure}`);
@@ -510,6 +517,25 @@ async function signState(payload: GitHubState, secret: string): Promise<string> 
   const key = await stateKey(secret, ['sign']);
   const signature = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(encoded));
   return `${encoded}.${base64UrlBytes(new Uint8Array(signature))}`;
+}
+
+/**
+ * Extracts the tenant id before verification so the tenant-specific state
+ * secret can be selected. This value is never trusted for authorization: the
+ * full state is verified immediately afterward with the resolved tenant's
+ * secret and must contain the same canonical tenant id.
+ */
+function untrustedStateTenantId(value: string): string {
+  const [encoded] = value.split('.');
+  if (!encoded) return '';
+  try {
+    const bytes = base64UrlDecode(encoded);
+    if (base64UrlBytes(bytes) !== encoded) return '';
+    const parsed = JSON.parse(new TextDecoder().decode(bytes)) as { tenantId?: unknown };
+    return typeof parsed.tenantId === 'string' ? parsed.tenantId.trim() : '';
+  } catch {
+    return '';
+  }
 }
 
 async function verifyState(value: string, secret: string): Promise<GitHubState | null> {

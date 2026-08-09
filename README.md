@@ -557,11 +557,9 @@ them**, as plugin state under the key `github.connection` (see
 `/__cms/state` in the host). That is deliberate: one plugin Worker serves many
 CMS hosts, so a record kept here would outlive the host it describes, stay
 invisible to that host's admins, and be readable by whoever operates the
-plugin. The App's own credentials — private key, client secret, state secret —
-stay in this Worker's secrets by default. Nothing secret goes into plugin
-state; the manifest's explicit `tenantVars` opt-in is the separate path for
-copying selected values into a tenant KV overlay. The host keeps plugin state
-in D1, which is plaintext at rest.
+plugin. The App credentials are resolved from the authenticated tenant's
+`TENANTS` KV `vars`, so each CMS can use an independently configured GitHub App.
+The host keeps plugin state in D1, which is plaintext at rest.
 
 Installs made before this moved host-side are read once from the legacy
 `GITHUB_CONNECTIONS` KV namespace and written through to the host, so that
@@ -588,17 +586,33 @@ integration:
    GitHub in a new tab and the dashboard sees the new selection when reloaded.
 
 The GitHub installation connection itself is held by the CMS, but the plugin
-still uses its `TENANTS` KV registry for multi-tenant authentication. Put the
-non-secret App identity in `[vars]`:
+still uses its `TENANTS` KV registry for multi-tenant authentication. For an
+independently configured App, put all six App values in that tenant's record:
 
-```toml
-[vars]
-GITHUB_APP_ID = "123456"
-GITHUB_APP_SLUG = "zeroxcms-theme-editor"
-GITHUB_APP_CLIENT_ID = "Iv1.example"
+```json
+{
+  "secret": "pairwise-host-plugin-secret",
+  "vars": {
+    "GITHUB_APP_ID": "123456",
+    "GITHUB_APP_SLUG": "tenant-theme-editor",
+    "GITHUB_APP_PRIVATE_KEY": "-----BEGIN RSA PRIVATE KEY-----\\n...\\n-----END RSA PRIVATE KEY-----",
+    "GITHUB_APP_CLIENT_ID": "Iv1.example",
+    "GITHUB_APP_CLIENT_SECRET": "tenant-client-secret",
+    "GITHUB_APP_STATE_SECRET": "at-least-32-random-characters-for-this-tenant"
+  }
+}
 ```
 
-Store all credentials through Wrangler's hidden secret prompt:
+The plugin manifest declares these names as `tenantVars`. During CMS Connect,
+the latest host and SDK can seed a new tenant record from matching Worker
+environment values; existing tenant-specific values win. Replace the seeded
+values with the tenant's own App credentials before pressing **Connect**.
+
+Worker-level values are optional defaults for this per-tenant setup. If every
+tenant has its own record, they do not need to be present on the Worker.
+
+For a single deployment-wide App instead, keep the credentials as Worker
+secrets:
 
 ```bash
 npx wrangler secret put GITHUB_APP_PRIVATE_KEY
@@ -611,20 +625,15 @@ Paste the complete downloaded PEM, including its `BEGIN`/`END` lines, for
 well as PKCS#8. Use an independently generated random value of at least 32
 characters for `GITHUB_APP_STATE_SECRET`.
 
-The manifest declares `GITHUB_APP_ID`, `GITHUB_APP_SLUG`,
-`GITHUB_APP_CLIENT_ID`, and `GITHUB_APP_CLIENT_SECRET` as `tenantVars`. When
-the CMS admin uses **Connect** on the plugin edit page, the CMS sends those
-names with the enrollment ticket; the SDK copies the current Worker values into
-that CMS's `tenant:<origin>` KV record after the ticket is redeemed. Existing
-tenant-specific values win on rotation. This intentionally makes the client
-secret available through tenant KV, which is operator-readable; remove it from
-`tenantVars` if the credential should remain deployment-wide only.
+Because tenant KV values are operator-readable, storing private keys and client
+secrets there is an intentional trade-off of independent App configuration.
 
 The connect request originates inside an authenticated CMS admin request and
 places the CMS tenant id, acting user id, expiry, and random nonce in an
-HMAC-signed ten-minute `state`. The public callback validates that state,
-exchanges the one-time code, asks GitHub which installations the user can
-access, checks **Contents: write**, and only then stores:
+HMAC-signed ten-minute `state`. The public callback resolves that tenant's
+configuration before verifying the state, then exchanges the one-time code
+with that tenant's client id and secret, asks GitHub which installations the
+user can access, checks **Contents: write**, and only then stores:
 
 ```json
 {

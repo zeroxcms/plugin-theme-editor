@@ -68,6 +68,36 @@ function kv(seed: Record<string, string> = {}): KVNamespace & { store: Map<strin
   } as unknown as KVNamespace & { store: Map<string, string> };
 }
 
+function tenants(
+  records: Record<string, Record<string, unknown>>,
+): KVNamespace & { store: Map<string, string> } {
+  const store = new Map(
+    Object.entries(records).map(([origin, record]) => [`tenant:${origin}`, JSON.stringify(record)]),
+  );
+  return {
+    store,
+    async get(key: string, type?: string) {
+      const value = store.get(key);
+      if (value === undefined) return null;
+      return type === 'json' ? JSON.parse(value) : value;
+    },
+    async put(key: string, value: string) {
+      store.set(key, value);
+    },
+    async delete(key: string) {
+      store.delete(key);
+    },
+    async list({ prefix = '' }: { prefix?: string } = {}) {
+      return {
+        keys: [...store.keys()]
+          .filter((name) => name.startsWith(prefix))
+          .map((name) => ({ name })),
+        list_complete: true,
+      };
+    },
+  } as unknown as KVNamespace & { store: Map<string, string> };
+}
+
 function bucket(seed: Record<string, string> = {}): R2Bucket & { store: Map<string, string> } {
   const store = new Map(Object.entries(seed));
   return {
@@ -163,6 +193,7 @@ const CONNECTION_KEY = 'github.connection';
 function mockInstallationApi(options: {
   includeUserInstallation?: boolean;
   includeRepositories?: boolean;
+  appId?: number;
   /** The host's state store; defaults to an empty one (nothing connected). */
   state?: ReturnType<typeof cmsState>;
 } = {}): Array<{ url: URL; method: string; authorization: string; body: unknown }> {
@@ -188,7 +219,7 @@ function mockInstallationApi(options: {
         total_count: options.includeUserInstallation === false ? 0 : 1,
         installations: options.includeUserInstallation === false ? [] : [{
           id: INSTALLATION_ID,
-          app_id: Number(APP_ID),
+          app_id: options.appId ?? Number(APP_ID),
           account: { login: 'Acme', type: 'Organization' },
           permissions: { contents: 'write', metadata: 'read' },
           repository_selection: 'selected',
@@ -296,6 +327,64 @@ describe('GitHub App connection', () => {
     });
     expect(stored).not.toContain(USER_TOKEN);
     expect(stored).not.toContain('client-secret');
+  });
+
+  it('uses independently configured tenant App credentials in the callback', async () => {
+    const tenantOrigin = 'https://tenant.example.com';
+    const tenantSecret = 'tenant-secret';
+    const tenantAppId = '54321';
+    const tenantStateSecret = 'tenant-state-secret-with-at-least-32-bytes';
+    const hosted = cmsState();
+    const TENANTS = tenants({
+      [tenantOrigin]: {
+        secret: tenantSecret,
+        vars: {
+          GITHUB_APP_ID: tenantAppId,
+          GITHUB_APP_SLUG: 'tenant-theme-editor',
+          GITHUB_APP_PRIVATE_KEY: privateKeyPem,
+          GITHUB_APP_CLIENT_ID: 'Iv1.tenant-client',
+          GITHUB_APP_CLIENT_SECRET: 'tenant-client-secret',
+          GITHUB_APP_STATE_SECRET: tenantStateSecret,
+        },
+      },
+    });
+    const pluginEnv = env({
+      CMS_URL: undefined,
+      PLUGIN_SECRET: undefined,
+      TENANTS,
+    });
+    const headers = new Headers({
+      'x-cms-tenant': tenantOrigin,
+      'x-plugin-secret': tenantSecret,
+      'x-cms-user': JSON.stringify({ id: '42', role: 'editor' }),
+    });
+
+    const started = await plugin.fetch(new Request(
+      'https://plugin.example.com/__plugin/admin/github/connect',
+      { method: 'POST', headers },
+    ), pluginEnv);
+    expect(started.status).toBe(302);
+    const location = new URL(started.headers.get('location') as string);
+    expect(location.pathname).toBe('/apps/tenant-theme-editor/installations/new');
+    const state = location.searchParams.get('state') as string;
+    const calls = mockInstallationApi({ appId: Number(tenantAppId), state: hosted });
+
+    const callback = await plugin.fetch(new Request(
+      'https://plugin.example.com/__plugin/github/callback'
+      + `?code=tenant-code&installation_id=${INSTALLATION_ID}`
+      + `&state=${encodeURIComponent(state)}`,
+    ), pluginEnv);
+
+    expect(callback.status).toBe(302);
+    expect(calls[0]?.body).toEqual({
+      client_id: 'Iv1.tenant-client',
+      client_secret: 'tenant-client-secret',
+      code: 'tenant-code',
+    });
+    expect(JSON.parse(hosted.store.get(CONNECTION_KEY) as string)).toMatchObject({
+      installationId: INSTALLATION_ID,
+      accountLogin: 'Acme',
+    });
   });
 
   it('rejects a tampered state and an installation the GitHub user cannot access', async () => {
