@@ -305,9 +305,9 @@ process.stdout.write(
 if (pushMode) await pushToBucket();
 
 /**
- * Uploads one or every staged theme into the themes bucket. It goes through
- * the plugin rather than the R2 API so the same command fills local Wrangler
- * storage and a real bucket.
+ * Uploads one or every staged theme through the plugin. Connected installs
+ * reach the host's authenticated theme-file API; legacy standalone installs
+ * may still use the plugin's compatibility R2 binding.
  */
 async function pushToBucket() {
   const secret = process.env.PLUGIN_SECRET || await readSecret();

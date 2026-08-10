@@ -7,7 +7,7 @@ Visual theme editing for 0xCMS. The first development slice can:
 - discover the theme's JSON/Liquid templates during development sync and
   select which template renders the preview;
 - list CMS pages from admin-approved page types;
-- render the selected page with a bucket-backed Liquid theme, in the browser;
+- render the selected page with a host-file-backed Liquid theme, in the browser;
 - select a page block from the preview or settings list without reloading the
   CMS page or preview (the approved browser asset composes the inspector from
   the initial page `lect`, with normal links as fallback);
@@ -21,7 +21,7 @@ Visual theme editing for 0xCMS. The first development slice can:
 - drag template sections into a new JSON `order`, and add another instance
   from the Liquid files available under the theme's `sections/` folder;
 - write those template edits back into the theme's own files with
-  `npm run theme:apply`, or publish them into the CMS media bucket;
+  `npm run theme:apply`, or publish them through the CMS's authenticated file API;
 - clone a theme from GitHub and commit the templates back to it, without a
   `git` binary anywhere;
 - save through the host `/__cms/pages/:id` API, preserving normal CMS
@@ -31,7 +31,7 @@ Visual theme editing for 0xCMS. The first development slice can:
 
 ```bash
 npm install
-CMS_ASSETS_DIR=/absolute/path/to/cms/views/assets npm run liquid:sync
+CMS_ASSETS_DIR=/absolute/path/to/cms/src/core/views/assets npm run liquid:sync
 npm test
 npm run typecheck
 npm run dev
@@ -43,9 +43,10 @@ loads — so the tests have to take the engine from the same place the browser
 does. It is a one-off, needed again only when the host upgrades its bundle. See
 [In-browser rendering](#in-browser-rendering).
 
-`npm run dev` runs on port `8798` and reads themes from the host CMS
-`MEDIA_BUCKET`. The legacy `THEMES` binding remains supported while existing
-themes are migrated. The
+`npm run dev` runs on port `8798` and reads and writes themes through the host
+CMS's authenticated `/__cms/files` API, which owns `MEDIA_BUCKET`. The
+legacy `THEMES` binding remains supported while existing themes are migrated.
+The
 local `dev` scripts explicitly use `CMS_URL` and `PLUGIN_SECRET` from
 `.dev.vars` for admin authentication, so a stale or empty local `TENANTS` KV
 namespace does not need to be prepared first. If you invoke Wrangler directly,
@@ -120,15 +121,19 @@ For local single-tenant development:
 2. Register this Worker URL as the `theme-editor` plugin.
 3. Put the registration's dedicated secret in `.dev.vars` as
    `PLUGIN_SECRET=...`.
-4. Approve the requested page-type read/write scopes in the CMS plugin
+4. The manifest is `trusted-ui` + `autoTenant`; a deployed CMS Connect action
+   enrolls the Worker through the tenant endpoints and stores the per-CMS
+   record in `TENANTS` KV. `CMS_URL` + `PLUGIN_SECRET` remain the local
+   single-tenant fallback.
+5. Approve the requested page-type read/write scopes in the CMS plugin
    settings. The manifest requests `"*"`, but the Worker enumerates the
    concrete approved types returned by `/__cms/content-meta`; it never sends
    `"*"` as an actual page type.
-5. Approve `/assets/theme-editor.js` and `/assets/theme-preview.js`. The first
+6. Approve `/assets/theme-editor.js` and `/assets/theme-preview.js`. The first
    composes the inspector from the page `lect` already in the client view; the
    second draws the preview into the frame. Without the second the frame stays
    on "Loading preview…", since the Worker renders no theme HTML.
-6. Open `/admin/plugins/theme-editor`, then choose a theme to edit.
+7. Open `/admin/plugins/theme-editor`, then choose a theme to edit.
 
 ## Architecture
 
@@ -137,7 +142,7 @@ CMS admin
   └─ /admin/plugins/theme-editor
        └─ available themes
             └─ /editor?theme=example-theme
-                 ├─ template manifest ─────────────▶ host MEDIA_BUCKET (`themes/`)
+                 ├─ template manifest ─────────────▶ host `/__cms/files` → host `MEDIA_BUCKET` (`themes/`)
                  ├─ page list + content metadata ──▶ /__cms
                  ├─ preview iframe ────────────────▶ empty frame, written by the
                  │                                    editor page's renderer from
@@ -314,7 +319,7 @@ on the global the way the admin page does, and it is where the tests get their
 engine too. Copy it in first:
 
 ```bash
-CMS_ASSETS_DIR=../../../workers/cms/views/assets npm run liquid:sync
+CMS_ASSETS_DIR=../../../workers/cms/src/core/views/assets npm run liquid:sync
 ```
 
 The copy lands in the ignored `test/vendor/`, so it cannot go stale in the repo,
@@ -405,8 +410,12 @@ the selection, rather than showing a panel that describes another block.
 
 ### The host media bucket
 
-The host CMS `MEDIA_BUCKET` is also the theme library. New themes are stored
-under a dedicated `themes/` prefix and **per tenant**, under
+The host CMS `MEDIA_BUCKET` is also the theme library, but the plugin does not
+bind that bucket. When the manifest declares `"filePrefixes": ["themes/"]`, a
+CMS administrator must approve that prefix in **Plugins → Files** before the
+plugin can use it. The plugin then uses the authenticated host API at
+`/__cms/files`; the CMS writes the request into its own `MEDIA_BUCKET`. New themes are stored under a dedicated
+`themes/` prefix and **per tenant**, under
 `themes/t/<tenant-ref>/<theme-id>/`, so
 `themes/t/9f86d081884c7d65/example-theme/templates/page.json` is that CMS's
 `example-theme` page template. The registry is the bucket listing rather than
@@ -415,8 +424,9 @@ Each theme names itself in its own `theme-manifest.json`.
 
 During migration, the plugin reads the media bucket first and keeps legacy-only
 themes from `THEMES` visible and editable. If the same theme id exists in both,
-the media copy wins; GitHub clones, uploads, and new edits always write to
-`MEDIA_BUCKET`. After the old objects have been copied or retired, remove the
+the media copy wins; GitHub clones, uploads, and new edits use the authenticated
+host API. `THEMES` is only the compatibility path for an older standalone
+deployment. After the old objects have been copied or retired, remove the
 legacy binding.
 
 ```text
@@ -429,12 +439,14 @@ worker-cms-media/
   themes/t/3b7c9a12ef4d5061/     ← a different CMS, its own themes
 ```
 
-The prefix is the isolation boundary, not a naming convenience. One bucket
-serves every connected CMS and R2 has no per-prefix access control, so without
-it two tenants that clone repositories of the same name write to the same
-folder and overwrite each other. It is derived inside `R2ThemeStore` from the
-tenant the request authenticated as — never from anything a caller supplies —
-which keeps the boundary in one place. `t` is reserved and cannot be a theme id.
+The prefix is part of the isolation boundary, not a naming convenience. Legacy
+`THEMES` deployments can serve several tenant scopes from one bucket, and R2
+has no per-prefix access control, so without it two tenants that clone
+repositories of the same name write to the same folder and overwrite each
+other. Host-backed stores preserve the same key layout while the authenticated
+CMS connection selects which host-owned bucket is reached. The prefix is
+derived from the authenticated tenant context — never from an upload caller —
+and `t` is reserved and cannot be a theme id.
 
 A single CMS configured the pre-multi-tenant way (`CMS_URL` + `PLUGIN_SECRET`
 rather than the `TENANTS` registry) keeps its unprefixed keys, so existing
@@ -448,12 +460,13 @@ npm run theme:migrate-prefix -- --tenant=https://cms.example.com --themes=exampl
 Drop `--dry-run` to copy, add `--remote` for the deployed bucket. Nothing is
 deleted: confirm the themes still load, then remove the originals yourself.
 
-A bucket is what makes the theme *writable*. An asset binding is immutable at
-runtime, which is why the editor keeps overrides at all; `themeStore()` hands
-back an `R2ThemeStore` for a bucket theme and `isWritable()` is what the
-publish route checks. Everything else — the renderer, the schema reader, the
-bundle endpoint, the browser bundle — is unchanged, because they only ever knew
-`ThemeStore`.
+A host-backed or legacy bucket store is what makes the theme *writable*. An
+asset binding is immutable at runtime, which is why the editor keeps overrides
+at all; `themeStore()` hands back a `CmsThemeStore` for a host-media theme and
+an `R2ThemeStore` only for a legacy standalone theme. `isWritable()` is what
+the publish route checks. Everything else — the renderer, the schema reader,
+the bundle endpoint, the browser bundle — is unchanged, because they only ever
+knew `ThemeStore`.
 
 Fill the bucket from a checked-out theme (both variables are explicit so the
 editor has no dependency on a particular local repository):
@@ -464,26 +477,27 @@ THEME_ID=studio-minimal \
 npm run theme:push
 ```
 
-The upload goes through the plugin rather than the R2 API, so the same command
-fills Miniflare's local R2 under `wrangler dev` and the host media bucket in
-production. It sends text sources as UTF-8 and images/fonts as base64 bytes, and
-the Worker regenerates `theme-manifest.json` from the files accepted. With no
-bucket bound, the local registry (or the legacy theme staged under
-`.dist/views/theme/`) supplies the available themes.
+The upload goes through the plugin rather than a direct R2 binding. In a
+connected install it calls the authenticated host API, so the host writes the
+files into its own media bucket. It sends text sources as UTF-8 and
+images/fonts as base64 bytes, and the Worker regenerates `theme-manifest.json`
+from the files accepted. With no host API or legacy bucket configured, the
+local registry (or the legacy theme staged under `.dist/views/theme/`) supplies
+the available themes, but it is immutable at runtime.
 
 R2 supports multiple themes automatically: run `theme:push` once per checkout
 with a different `THEME_ID`, or clone/upload more folders through the dashboard.
 The Worker lists the tenant-scoped theme ids and shows them alongside any local
 registry entries; duplicate ids use the bucket copy.
 
-The plugin binds the same R2 bucket as `worker-cms`:
+The plugin does not bind the host's `MEDIA_BUCKET`. The host owns that binding
+and exposes the generic authenticated file API to plugins that opt in with
+`"filePrefixes": ["themes/"]`; the CMS administrator must approve the
+declared prefix before the API accepts reads or writes.
+
+An older standalone deployment may keep this compatibility binding:
 
 ```toml
-[[r2_buckets]]
-binding = "MEDIA_BUCKET"
-bucket_name = "worker-cms-media"
-
-# Keep this only while migrating an older standalone theme bucket.
 [[r2_buckets]]
 binding = "THEMES"
 bucket_name = "cms-themes"
@@ -491,10 +505,15 @@ bucket_name = "cms-themes"
 
 For a connected tenant, the effective media-bucket object prefix is
 `themes/t/<tenant-ref>/<theme-id>/`; the tenant prefix is derived from the
-authenticated CMS request and cannot be supplied by an upload caller. A theme can therefore
-be added either by `theme:push`, by the dashboard's GitHub clone flow, or by
-placing the same allowed files under that R2 prefix. The root must contain (or
-the importer will generate) `theme-manifest.json`.
+authenticated CMS request and cannot be supplied by an upload caller. A theme
+can therefore be added by `theme:push` or the dashboard's GitHub clone flow.
+The root must contain (or the importer will generate) `theme-manifest.json`.
+
+The host API currently supports authenticated `GET`/list, `HEAD`, and `PUT`
+operations under the manifest-declared and host-approved `themes/` prefix.
+Without approval it returns `403 file_storage_not_approved`. Host-backed theme deletion is
+intentionally not exposed yet; the dashboard hides delete for those themes.
+Legacy standalone themes retain the existing direct-bucket delete flow.
 
 Older standalone themes use `t/<tenant-ref>/<theme-id>/` in `THEMES` (or an
 unprefixed theme folder for the legacy single-tenant install). They remain
@@ -529,7 +548,7 @@ dashboard. There is no `git` here — a Worker has no filesystem and no
 subprocesses — so both directions use GitHub's Git Data API over `fetch`:
 
 ```text
-clone   read ref → commit → tree (recursive) → blobs   → write into the bucket
+clone   read ref → commit → tree (recursive) → blobs   → write through the host file API
 push    blobs → tree (on the branch's current one) → commit → move the ref
 ```
 
@@ -679,8 +698,9 @@ KV values can be read back by operators, unlike Worker secrets, which is why the
 GitHub App installation is the preferred path when it is available.
 
 Without an App installation or fallback token the dashboard says so and refuses
-before making any GitHub request; the same is true with no bucket to clone
-into. Connect, disconnect, clone, and push are gated on `theme-editor:write`.
+before making any GitHub request; the same is true with no host file API or
+legacy bucket to clone into. Connect, disconnect, clone, and push are gated on
+`theme-editor:write`.
 
 ### Writing edits back into the theme
 
@@ -709,12 +729,13 @@ requires `THEME_SOURCE_DIR`; `PLUGIN_URL` and `THEME_ID` choose the target.
 
 #### Publish — the deployed equivalent
 
-A bucket-backed theme needs no checkout: **Publish** in the editor does the same
-merge in the Worker. For a theme cloned from GitHub it also commits, so one
-button means "write this into the theme and push it".
+A host-backed or legacy bucket theme needs no checkout: **Publish** in the
+editor does the same merge in the Worker. For a theme cloned from GitHub it
+also commits, so one button means "write this into the theme and push it".
 
-The order is load-bearing: compute every new file, **commit**, write the bucket,
-then clear the override layer. Writing the bucket first would be unrecoverable —
+The order is load-bearing: compute every new file, **commit**, write through the
+selected theme store, then clear the override layer. Writing the theme first
+would be unrecoverable —
 replayed against an already-applied template the override yields no changes, so
 a publish that failed to push could never be retried and the edits would be
 stranded as applied locally but never committed. A failure anywhere leaves the
@@ -727,13 +748,13 @@ the branch head is skipped rather than added as an empty commit — which is wha
 makes a retry after a partial failure safe. Commits go straight to the branch
 recorded in `theme-manifest.json`.
 
-A theme with no repository publishes to the bucket and reports `pushed: false`;
-that is not a failure, since the bucket is what serves the site. A theme that
-*has* one must reach it, so a GitHub failure fails the whole publish rather than
-silently leaving the repository behind.
+A theme with no repository publishes to its selected store and reports
+`pushed: false`; that is not a failure, since the host/legacy theme storage is
+what serves the site. A theme that *has* one must reach it, so a GitHub failure
+fails the whole publish rather than silently leaving the repository behind.
 
-**Push to GitHub** on the dashboard commits what the bucket already holds, so it
-refuses while any editor changes are still unpublished — pushing then would put
+**Push to GitHub** on the dashboard commits what the selected theme store
+already holds, so it refuses while any editor changes are still unpublished — pushing then would put
 a copy of the theme *without* them into the repository and look like it worked.
 
 ### Presence and field highlighting

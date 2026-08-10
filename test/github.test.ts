@@ -25,13 +25,26 @@ function views(): Fetcher {
   } as Fetcher;
 }
 
-function bucket(seed: Record<string, string> = {}): R2Bucket & { store: Map<string, string> } {
+function bucket(seed: Record<string, string | Uint8Array> = {}): R2Bucket & { store: Map<string, string | Uint8Array> } {
   const store = new Map(Object.entries(seed));
   return {
     store,
-    get: async (key: string) => store.has(key) ? { text: async () => store.get(key) as string } : null,
+    get: async (key: string) => store.has(key) ? {
+      text: async () => {
+        const value = store.get(key)!;
+        return typeof value === 'string' ? value : new TextDecoder().decode(value);
+      },
+      arrayBuffer: async () => {
+        const value = store.get(key)!;
+        return typeof value === 'string' ? new TextEncoder().encode(value).buffer : value.slice().buffer;
+      },
+    } : null,
     head: async (key: string) => store.has(key) ? {} : null,
-    put: async (key: string, value: string) => void store.set(key, value),
+    put: async (key: string, value: string | ArrayBuffer | ArrayBufferView) => {
+      if (typeof value === 'string') store.set(key, value);
+      else if (value instanceof ArrayBuffer) store.set(key, new Uint8Array(value));
+      else store.set(key, new Uint8Array(value.buffer, value.byteOffset, value.byteLength).slice());
+    },
     delete: async (key: string) => void store.delete(key),
     list: async ({ prefix = '', delimiter }: { prefix?: string; delimiter?: string } = {}) => {
       const keys = [...store.keys()].filter((key) => key.startsWith(prefix));
@@ -44,7 +57,7 @@ function bucket(seed: Record<string, string> = {}): R2Bucket & { store: Map<stri
       }
       return { objects: [], delimitedPrefixes: [...prefixes], truncated: false };
     },
-  } as unknown as R2Bucket & { store: Map<string, string> };
+  } as unknown as R2Bucket & { store: Map<string, string | Uint8Array> };
 }
 
 function env(overrides: Partial<PluginEnv> = {}): PluginEnv {
@@ -117,6 +130,8 @@ function gitHub(files: Record<string, string> = {}, options: {
   failCommit?: boolean;
   /** Return the branch's existing tree, as an unchanged commit would. */
   treeUnchanged?: boolean;
+  /** In-process host CMS media API for a host-backed clone. */
+  hostMedia?: R2Bucket & { store: Map<string, string | Uint8Array> };
 } = {}) {
   const calls: Array<{ method: string; path: string; body: unknown }> = [];
   const blobs = new Map<string, string>();
@@ -126,6 +141,40 @@ function gitHub(files: Record<string, string> = {}, options: {
   vi.stubGlobal('fetch', async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
     const method = init.method ?? 'GET';
+
+    if (options.hostMedia && url.hostname === 'cms.example.com' && url.pathname === '/__cms/files') {
+      const key = url.searchParams.get('key');
+      if (method === 'PUT' && key) {
+        const bytes = await new Response(init.body as BodyInit).arrayBuffer();
+        options.hostMedia.store.set(key, new Uint8Array(bytes));
+        return Response.json({ ok: true, key, size: bytes.byteLength });
+      }
+      if ((method === 'GET' || method === 'HEAD') && key) {
+        const value = options.hostMedia.store.get(key);
+        if (value === undefined) return new Response('not found', { status: 404 });
+        if (method === 'HEAD') return new Response(null, { status: 200 });
+        return new Response(typeof value === 'string' ? value : value.slice().buffer);
+      }
+      if (method === 'GET') {
+        const prefix = url.searchParams.get('prefix') ?? 'themes/';
+        const delimiter = url.searchParams.get('delimiter');
+        const keys = [...options.hostMedia.store.keys()].filter((entry) => entry.startsWith(prefix));
+        if (delimiter === '/') {
+          const prefixes = new Set<string>();
+          for (const entry of keys) {
+            const rest = entry.slice(prefix.length);
+            const cut = rest.indexOf('/');
+            if (cut >= 0) prefixes.add(`${prefix}${rest.slice(0, cut + 1)}`);
+          }
+          return Response.json({ objects: [], delimited_prefixes: [...prefixes], truncated: false });
+        }
+        return Response.json({ objects: keys.map((entry) => ({ key: entry })), delimited_prefixes: [], truncated: false });
+      }
+    }
+    if (!options.hostMedia && url.hostname === 'cms.example.com' && url.pathname === '/__cms/files') {
+      return Response.json({ error: 'file_storage_unavailable' }, { status: 501 });
+    }
+
     const body = init.body ? JSON.parse(String(init.body)) : undefined;
 
     // The CMS holds both the connected installation and the override layer.
@@ -224,7 +273,7 @@ describe('GitHub theme source', () => {
         path: 'views',
         theme_id: 'website',
       }),
-      env({ THEMES, GITHUB_TOKEN: TOKEN }),
+      env({ THEMES, CMS_URL: undefined, GITHUB_TOKEN: TOKEN }),
     );
 
     expect(response.status).toBe(200);
@@ -247,13 +296,12 @@ describe('GitHub theme source', () => {
     expect(api.calls.some((call) => call.method !== 'GET')).toBe(false);
   });
 
-  it('clones into the host media bucket when both bindings are present', async () => {
+  it('clones into the host media bucket through the authenticated API', async () => {
     const MEDIA_BUCKET = bucket();
-    const THEMES = bucket();
-    gitHub({
+    const api = gitHub({
       'views/templates/page.json': PAGE_JSON,
       'views/assets/logo.png': 'not really a png, but the GitHub fixture is text',
-    });
+    }, { hostMedia: MEDIA_BUCKET });
 
     const response = await plugin.fetch(
       adminRequest('/__plugin/admin/github', {
@@ -262,13 +310,13 @@ describe('GitHub theme source', () => {
         path: 'views',
         theme_id: 'website',
       }),
-      env({ MEDIA_BUCKET, THEMES, GITHUB_TOKEN: TOKEN }),
+      env({ GITHUB_TOKEN: TOKEN }),
     );
 
     expect(response.status).toBe(200);
     expect(MEDIA_BUCKET.store.has('themes/website/templates/page.json')).toBe(true);
     expect(MEDIA_BUCKET.store.has('themes/website/theme-manifest.json')).toBe(true);
-    expect(THEMES.store.size).toBe(0);
+    expect(api.calls.some((call) => call.method !== 'GET')).toBe(false);
   });
 
   it('commits the theme templates back to the branch it came from', async () => {
@@ -287,7 +335,7 @@ describe('GitHub theme source', () => {
         theme: 'website',
         message: 'Update templates',
       }),
-      env({ THEMES, GITHUB_TOKEN: TOKEN }),
+      env({ THEMES, CMS_URL: undefined, GITHUB_TOKEN: TOKEN }),
     );
     expect(response.status).toBe(200);
     expect((await response.json() as { message: string }).message).toContain('commit');
@@ -433,7 +481,7 @@ describe('GitHub theme source', () => {
 
     const clone = () => plugin.fetch(
       adminRequest('/__plugin/admin/github', { owner: 'o', repo: 'r', branch: 'main', path: 'views' }),
-      env({ THEMES: bucket(), GITHUB_TOKEN: TOKEN }),
+      env({ THEMES: bucket(), CMS_URL: undefined, GITHUB_TOKEN: TOKEN }),
     );
 
     const noAccess = await (await clone()).json() as { message: string };
@@ -475,10 +523,10 @@ describe('GitHub theme source', () => {
 
     const noBucket = await plugin.fetch(
       adminRequest('/__plugin/admin/github', { url: 'https://github.com/o/r' }),
-      env({ GITHUB_TOKEN: TOKEN }),
+      env({ CMS_URL: undefined, GITHUB_TOKEN: TOKEN }),
     );
     expect(noBucket.status).toBe(503);
-    expect((await noBucket.json() as { message: string }).message).toContain('bucket');
+    expect((await noBucket.json() as { message: string }).message).toContain('theme-file API');
   });
 
   it('takes the token from the tenant registry, so each CMS pushes as itself', async () => {

@@ -21,16 +21,9 @@ binding = "CF_VERSION_METADATA"
 # GITHUB_APP_SLUG = "eventuai-theme-editor"
 # GITHUB_APP_CLIENT_ID = "Iv23li3rHFYFrjmqLsk5"
 
-# The primary theme library is the same R2 bucket bound to worker-cms as
-# MEDIA_BUCKET. Theme objects use a `themes/` prefix so they do not mix with
-# user-uploaded media. This Worker can write it, which is what lets a deployed
-# editor import and publish themes without a host worker change.
-[[r2_buckets]]
-binding = "MEDIA_BUCKET"
-bucket_name = "worker-cms-media"
-
-# Legacy standalone theme bucket. Keep this binding while existing `THEMES`
-# data is migrated; new writes always prefer MEDIA_BUCKET.
+# Legacy standalone theme bucket. Deployed multi-tenant installs use the
+# authenticated CMS `/__cms/files` API for host-owned theme files instead
+# of binding the host's MEDIA_BUCKET into this Worker.
 [[r2_buckets]]
 binding = "THEMES"
 bucket_name = "cms-themes"

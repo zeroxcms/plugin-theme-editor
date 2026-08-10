@@ -158,9 +158,57 @@ let state = cmsState();
  * Installs the CMS stub. The override layer is read on nearly every editor
  * path, so these need the host answering even when they ask it nothing else.
  */
-function mockCms(): void {
+async function mockThemeFiles(
+  media: R2Bucket & { store: Map<string, string | Uint8Array> },
+  url: URL,
+  init: RequestInit,
+): Promise<Response> {
+  const method = init.method ?? 'GET';
+  const key = url.searchParams.get('key');
+  if (method === 'PUT' && key) {
+    const bytes = await new Response(init.body as BodyInit).arrayBuffer();
+    await media.put(key, bytes);
+    return Response.json({ ok: true, key, size: bytes.byteLength });
+  }
+  if ((method === 'GET' || method === 'HEAD') && key) {
+    const value = media.store.get(key);
+    if (value === undefined) return new Response('not found', { status: 404 });
+    if (method === 'HEAD') return new Response(null, { status: 200 });
+    return new Response(
+      typeof value === 'string' ? value : value.slice().buffer,
+      { headers: { 'content-type': 'application/octet-stream' } },
+    );
+  }
+  if (method === 'GET') {
+    const prefix = url.searchParams.get('prefix') ?? 'themes/';
+    const delimiter = url.searchParams.get('delimiter');
+    const keys = [...media.store.keys()].filter((entry) => entry.startsWith(prefix));
+    if (delimiter === '/') {
+      const delimitedPrefixes = new Set<string>();
+      for (const entry of keys) {
+        const rest = entry.slice(prefix.length);
+        const cut = rest.indexOf('/');
+        if (cut >= 0) delimitedPrefixes.add(`${prefix}${rest.slice(0, cut + 1)}`);
+      }
+      return Response.json({ objects: [], delimited_prefixes: [...delimitedPrefixes], truncated: false });
+    }
+    return Response.json({
+      objects: keys.map((entry) => ({ key: entry })),
+      delimited_prefixes: [],
+      truncated: false,
+    });
+  }
+  return Response.json({ error: 'method_not_allowed' }, { status: 405 });
+}
+
+function mockCms(media?: R2Bucket & { store: Map<string, string | Uint8Array> }): void {
   vi.stubGlobal('fetch', async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+    if (url.pathname === '/__cms/files') {
+      return media
+        ? mockThemeFiles(media, url, init)
+        : Response.json({ error: 'theme_files_unavailable' }, { status: 501 });
+    }
     const body = init.body ? JSON.parse(String(init.body)) : undefined;
     const hosted = state.handle(url, init.method ?? 'GET', body);
     if (hosted) return hosted;
@@ -179,8 +227,8 @@ describe('bucket-backed themes', () => {
   it('uses the host media bucket under the isolated themes prefix', async () => {
     const ref = await tenantRef('https://cms.example.com');
     const MEDIA_BUCKET = bucket(prefixed(`themes/t/${ref}/`, themeFiles('portfolio')));
+    mockCms(MEDIA_BUCKET);
     const pluginEnv = env({
-      MEDIA_BUCKET,
       CMS_TENANT_REF: ref,
       CMS_TENANT_LEGACY: undefined,
     });
@@ -203,11 +251,11 @@ describe('bucket-backed themes', () => {
       ...themeFiles('legacy-only'),
     }));
     const pluginEnv = env({
-      MEDIA_BUCKET,
       THEMES,
       CMS_TENANT_REF: ref,
       CMS_TENANT_LEGACY: undefined,
     });
+    mockCms(MEDIA_BUCKET);
 
     const themes = await availableThemes(pluginEnv);
     expect(themes.map((theme) => theme.id)).toEqual(['portfolio', 'legacy-only']);
@@ -341,7 +389,7 @@ describe('bucket-backed themes', () => {
     });
     const response = await plugin.fetch(
       adminRequest('/__plugin/admin/theme/assets/site.css?theme=studio-minimal'),
-      env({ THEMES }),
+      env({ THEMES, CMS_URL: undefined }),
     );
 
     expect(response.status).toBe(200);
@@ -359,7 +407,7 @@ describe('bucket-backed themes', () => {
 
     const response = await plugin.fetch(
       adminRequest('/__plugin/admin/preview/bundle?theme=example-theme'),
-      env({ THEMES }),
+      env({ THEMES, CMS_URL: undefined }),
     );
 
     expect(response.status).toBe(200);
@@ -396,7 +444,7 @@ describe('bucket-backed themes', () => {
           '/../escape.json': 'nope',
         }),
       }),
-      env({ THEMES }),
+      env({ THEMES, CMS_URL: undefined }),
     );
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({
@@ -424,7 +472,7 @@ describe('bucket-backed themes', () => {
           '/package.json': '{}',
         }),
       }),
-      env({ THEMES }),
+      env({ THEMES, CMS_URL: undefined }),
     );
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ ok: true, written: 2 });

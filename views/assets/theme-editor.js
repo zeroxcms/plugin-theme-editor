@@ -155,6 +155,11 @@
     }
   });
   form.addEventListener('submit', function (event) {
+    // Visibility controls are forms inside the editor markup. Let their
+    // dedicated handler decide whether to use the in-place API or the normal
+    // POST; the page-save handler must not submit the content form as well.
+    var target = event.target;
+    if (target && typeof target.closest === 'function' && target.closest('[data-theme-editor-visibility]')) return;
     if (typeof window.fetch !== 'function' || !saveButton || !saveStatus) {
       dirty = false;
       return;

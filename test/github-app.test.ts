@@ -205,6 +205,10 @@ function mockInstallationApi(options: {
     const headers = new Headers(init.headers);
     const body = init.body ? JSON.parse(String(init.body)) : undefined;
 
+    if (url.hostname === 'cms.example.com' && url.pathname === '/__cms/files') {
+      return Response.json({ error: 'file_storage_unavailable' }, { status: 501 });
+    }
+
     // Kept out of `calls`, which exists to pin what was sent to GitHub.
     const hosted = state.handle(url, method, body);
     if (hosted) return hosted;
@@ -450,7 +454,7 @@ describe('GitHub App connection', () => {
         {},
         { id: '8', role: 'viewer', permissions: ['theme-editor:view'] },
       ),
-      env(),
+      env({ CMS_URL: undefined }),
     );
     expect(dashboard.status).toBe(200);
     const data = await dashboard.json() as Record<string, unknown>;
@@ -474,6 +478,15 @@ describe('GitHub App connection', () => {
     vi.stubGlobal('fetch', async (input: RequestInfo | URL, init: RequestInit = {}) => {
       const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
       const headers = new Headers(init.headers);
+      if (url.hostname === 'cms.example.com' && url.pathname === '/__cms/files') {
+        const key = url.searchParams.get('key');
+        if (!key || (init.method ?? 'GET') !== 'PUT') {
+          return Response.json({ error: 'theme_files_unavailable' }, { status: 501 });
+        }
+        const bytes = await new Response(init.body as BodyInit).arrayBuffer();
+        themes.store.set(key, new TextDecoder().decode(bytes));
+        return Response.json({ ok: true, key, size: bytes.byteLength });
+      }
       const hostedResponse = hosted.handle(url, init.method ?? 'GET', undefined);
       if (hostedResponse) return hostedResponse;
       if (url.pathname === `/app/installations/${INSTALLATION_ID}/access_tokens`) {
@@ -520,8 +533,8 @@ describe('GitHub App connection', () => {
     }), pluginEnv);
 
     expect(response.status).toBe(200);
-    expect(themes.store.get('storefront/templates/page.json')).toBe(template);
-    const manifest = JSON.parse(themes.store.get('storefront/theme-manifest.json') as string);
+    expect(themes.store.get('themes/storefront/templates/page.json')).toBe(template);
+    const manifest = JSON.parse(themes.store.get('themes/storefront/theme-manifest.json') as string);
     expect(manifest.repo).toEqual({
       owner: 'Acme',
       repo: 'storefront-theme',

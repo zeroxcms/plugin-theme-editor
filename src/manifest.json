@@ -2,8 +2,10 @@
   "id": "theme-editor",
   "name": "Theme Editor",
   "version": "0.1.0",
+  "trustLevel": "trusted-ui",
   "i18n": true,
   "autoTenant": true,
+  "filePrefixes": ["themes/"],
   "tenantVars": [
     "GITHUB_APP_ID",
     "GITHUB_APP_SLUG",

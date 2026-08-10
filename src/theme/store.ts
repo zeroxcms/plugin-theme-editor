@@ -1,10 +1,11 @@
 import { themeContentType } from './files';
 
 /**
- * Runtime theme-file contract. Development uses a staged asset subtree; the
- * same interface can later be implemented by an R2 bucket without changing the
- * Liquid renderer or editor routes. Binary assets are exposed through the
- * optional byte capability below so text rendering remains unchanged.
+ * Runtime theme-file contract. Development uses a staged asset subtree;
+ * production may use the authenticated host file API or a legacy R2 bucket
+ * without changing the Liquid renderer or editor routes. Binary assets are
+ * exposed through the optional byte capability below so text rendering remains
+ * unchanged.
  */
 export interface ThemeStore {
   read(path: string): Promise<string>;
@@ -17,13 +18,18 @@ export interface BinaryThemeStore extends ThemeStore {
 }
 
 /**
- * A store the Worker can edit. Asset bindings are immutable at runtime, so this
- * is what a bucket-backed theme adds: the deployed editor can write the theme
- * it renders instead of only layering overrides over files it cannot reach.
+ * A store the Worker can edit. Asset bindings are immutable at runtime, so
+ * writable host/legacy stores let the deployed editor write the theme it
+ * renders instead of only layering overrides over files it cannot reach.
  */
 export interface WritableThemeStore extends ThemeStore {
   write(path: string, content: string): Promise<void>;
   list(): Promise<string[]>;
+}
+
+/** A writable store that can persist binary theme assets without re-encoding them. */
+export interface BinaryWritableThemeStore extends WritableThemeStore, BinaryThemeStore {
+  writeBytes(path: string, content: ArrayBuffer | ArrayBufferView): Promise<void>;
 }
 
 export function isWritable(store: ThemeStore): store is WritableThemeStore {
@@ -33,14 +39,16 @@ export function isWritable(store: ThemeStore): store is WritableThemeStore {
 /**
  * Themes are stored per tenant, under `t/<tenant-ref>/<theme-id>/<path>` by
  * the legacy theme bucket, or under `themes/t/<tenant-ref>/<theme-id>/<path>`
- * when the store is backed by the host CMS media bucket.
+ * when the store is backed by the host CMS media API.
  *
- * One bucket serves every CMS this Worker is connected to, and R2 has no
- * per-prefix access control, so this prefix IS the isolation boundary: without
- * it two tenants that clone repositories of the same name write to the same
- * folder and overwrite each other. It is derived here, from a tenant handle,
- * rather than accepted as a caller-supplied key — that keeps the boundary in
- * one place instead of at every call site.
+ * Legacy deployments may serve several CMS scopes from one bucket, and R2 has
+ * no per-prefix access control, so this prefix is part of the isolation
+ * boundary: without it two tenants that clone repositories of the same name
+ * write to the same folder and overwrite each other. Host-backed stores keep
+ * the same layout while the authenticated CMS selects its own host bucket.
+ * The prefix is derived here from a tenant handle, rather than accepted as a
+ * caller-supplied key — that keeps the boundary in one place instead of at
+ * every call site.
  *
  * The env-fallback tenant (a single pre-multi-tenant install) keeps reading
  * and writing unprefixed keys, so its existing themes stay reachable.

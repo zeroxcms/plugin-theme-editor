@@ -33,7 +33,7 @@ import {
   githubAppDashboard,
   githubInstallUrl,
 } from './theme/github-app';
-import { deleteBucketTheme, isReservedThemeId, isWritable, R2ThemeStore } from './theme/store';
+import { deleteBucketTheme, isReservedThemeId, isWritable } from './theme/store';
 import { isBinaryThemePath, isThemeFilePath } from './theme/files';
 
 import {
@@ -57,9 +57,10 @@ import {
 } from './theme/templates';
 import {
   availableThemes,
+  bucketThemeStore,
   themeEditorHref,
   themeFromId,
-  themeBucket,
+  themeStorageConfigured,
   themeScope,
   themeStore,
   type ThemeDefinition,
@@ -252,7 +253,9 @@ async function themesDashboard(
       canPush: Boolean(theme.repo),
       // Only a bucket theme is the editor's to remove; one served from the
       // asset bundle belongs to a deploy.
-      canDelete: theme.storage === 'bucket',
+      // Host-backed themes intentionally have no delete API yet. Legacy
+      // standalone themes retain their existing direct-bucket delete flow.
+      canDelete: theme.storage === 'bucket' && theme.bucketSource === 'legacy',
     })),
     canEdit: access.canEdit,
     addThemeHref: `${ADMIN_BASE}/add`,
@@ -1001,9 +1004,8 @@ async function cloneThemeFromGitHub(request: Request, env: PluginEnv): Promise<R
       return githubResult(request, false, `No theme files found under ${repo.path || 'the repository root'}.`);
     }
 
-    const bucket = themeBucket(env);
-    if (!bucket) return githubResult(request, false, 'No CMS media bucket is bound.');
-    const store = new R2ThemeStore(bucket, themeId, themeScope(env));
+    if (!themeStorageConfigured(env)) return githubResult(request, false, 'No authenticated CMS theme-file API is available.');
+    const store = bucketThemeStore(env, themeId);
     for (const file of files) {
       if (typeof file.content === 'string') await store.write(file.path, file.content);
       else await store.writeBytes(file.path, file.content);
@@ -1040,8 +1042,14 @@ async function deleteTheme(request: Request, env: PluginEnv): Promise<Response> 
   const theme = await themeFromId(env, formString(form.get('theme')) || null);
   if (!theme) return githubResult(request, false, 'Theme not found.');
 
-  const bucket = themeBucket(env, theme.bucketSource ?? 'primary');
-  if (theme.storage !== 'bucket' || !bucket) {
+  if (theme.storage === 'bucket' && theme.bucketSource === 'media') {
+    return githubResult(
+      request,
+      false,
+      'Host-backed theme deletion is not available through the host file API yet.',
+    );
+  }
+  if (theme.storage !== 'bucket' || theme.bucketSource !== 'legacy' || !env.THEMES) {
     return githubResult(
       request,
       false,
@@ -1053,9 +1061,9 @@ async function deleteTheme(request: Request, env: PluginEnv): Promise<Response> 
   }
 
   const removed = await deleteBucketTheme(
-    bucket,
+    env.THEMES,
     theme.id,
-    themeScope(env, theme.bucketSource ?? 'primary'),
+    themeScope(env, 'legacy'),
   );
   // Best effort, and deliberately after the files: an override layer with no
   // theme is inert, while a theme whose files were kept because its overrides
@@ -1120,12 +1128,12 @@ async function pushThemeToGitHub(request: Request, env: PluginEnv): Promise<Resp
   }
 }
 
-/** GitHub work needs either an App installation or a PAT, plus the CMS media bucket. */
+/** GitHub work needs either an App installation or a PAT, plus host file storage. */
 async function gitHubClient(env: PluginEnv): Promise<{ client: GitHubClient } | Response> {
-  if (!themeBucket(env)) {
+  if (!themeStorageConfigured(env)) {
     return Response.json({
       ok: false,
-      message: 'No CMS media bucket is bound, so there is nowhere to put a cloned theme.',
+      message: 'No authenticated CMS theme-file API is available, so there is nowhere to put a cloned theme.',
     }, { status: 503 });
   }
   try {
@@ -1196,10 +1204,10 @@ function themeMetaFrom(existing: string | Uint8Array | undefined): Record<string
 }
 
 async function uploadTheme(request: Request, env: PluginEnv, url: URL): Promise<Response> {
-  if (!themeBucket(env)) {
+  if (!themeStorageConfigured(env)) {
     return Response.json({
       ok: false,
-      message: 'No CMS media bucket is bound. Add an [[r2_buckets]] binding named MEDIA_BUCKET.',
+      message: 'No authenticated CMS theme-file API or legacy theme bucket is available.',
     }, { status: 503 });
   }
   const themeId = (url.searchParams.get('theme') || '').trim();
@@ -1212,7 +1220,7 @@ async function uploadTheme(request: Request, env: PluginEnv, url: URL): Promise<
     return Response.json({ ok: false, message: 'Expected a { path: source } object.' }, { status: 400 });
   }
 
-  const store = new R2ThemeStore(themeBucket(env) as R2Bucket, themeId, themeScope(env));
+  const store = bucketThemeStore(env, themeId);
   const written: string[] = [];
   let manifestMeta: Record<string, unknown> = {};
   for (const [path, source] of Object.entries(files)) {
@@ -1284,7 +1292,7 @@ async function publishTheme(request: Request, env: PluginEnv): Promise<Response>
     return Response.json({
       ok: false,
       message: 'This theme is served from an immutable asset bundle. '
-        + 'Bind the CMS media bucket, or run `npm run theme:apply` where it is checked out.',
+        + 'Connect a CMS with the theme-file API, or run `npm run theme:apply` where it is checked out.',
     }, { status: 409 });
   }
 
