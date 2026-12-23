@@ -2057,3 +2057,52 @@ describe('theme editor routes', () => {
     expect(response.status).toBe(403);
   });
 });
+
+describe('hidden contact details', () => {
+  const REVEALS = { id: '42', role: 'editor', name: '***', acting_token: 'signed', pii_reveal: true };
+  const hide = (shown: CmsPage, partial: boolean): CmsPage =>
+    ({ ...shown, name: partial ? 'H***e' : '***', slug: '***', lect: { ...shown.lect, email: partial ? 'h***i@ex***e.test' : '***' } });
+
+  /** A CMS that hides the home page's contact details as the real one does. */
+  function maskingCms(approved: boolean): CmsCall[] {
+    const real = page({ lect: { ...page().lect, email: 'hi@example.test' } });
+    return mockCms((call) => {
+      if (call.url.pathname.endsWith('/content-meta')) return contentMeta();
+      const partial = call.headers.get('x-mask-style') === 'partial';
+      const shown = approved && !partial ? real : hide(real, partial);
+      if (/\/pages\/12$/.test(call.url.pathname)) return { page: shown };
+      return { pages: call.url.searchParams.get('page_type') === 'home' ? [shown] : [], total: 1, pages_by_type: {} };
+    });
+  }
+
+  const open = async (user: Record<string, unknown>) =>
+    (await plugin.fetch(adminRequest('/__plugin/admin/editor?theme=example-theme&page_id=12&format=json', {}, user), env())).json() as
+      Promise<{ revealType: string; presenceUserName: string; selectedPage: CmsPage; pages: Array<{ label: string }> }>;
+
+  it('shows the page being edited, and only that, to someone who may see it', async () => {
+    const manifest = await plugin.fetch(new Request('https://plugin.example.com/__plugin/manifest'), env());
+    expect(await manifest.json()).toMatchObject({ capabilities: ['reveal:*'] });
+    const calls = maskingCms(true);
+    const view = await open(REVEALS);
+    expect(view).toMatchObject({ revealType: '', presenceUserName: '', selectedPage: { name: 'Home', lect: { email: 'hi@example.test' } } });
+    expect(view.pages[0].label).toContain('H***e');
+    expect(calls.filter((call) => /\/pages/.test(call.url.pathname) && !call.headers.has('x-mask-style')).map((call) => call.url.pathname)).toEqual(['/__cms/pages/12']);
+  });
+
+  it('says when the approval is missing, but not to someone who may not see it anyway', async () => {
+    maskingCms(false);
+    expect(await open(REVEALS)).toMatchObject({ revealType: 'home' });
+    maskingCms(true);
+    expect(await open({ ...REVEALS, pii_reveal: false })).toMatchObject({ revealType: '', selectedPage: { name: 'H***e' } });
+  });
+
+  it('proves the user on every page it previews or saves', async () => {
+    const calls = maskingCms(true);
+    await plugin.fetch(adminRequest('/__plugin/admin/preview/data?theme=example-theme&page_id=12', {}, REVEALS), env());
+    const body = new URLSearchParams({ theme: 'example-theme', page_id: '12' });
+    await plugin.fetch(adminRequest('/__plugin/admin/save', { method: 'POST', body }, REVEALS), env());
+    const pages = calls.filter((call) => /\/pages/.test(call.url.pathname));
+    expect(pages.map((call) => call.method)).toContain('PATCH');
+    for (const call of pages) expect([call.headers.get('x-acting-user-id'), call.headers.get('x-acting-user-token')]).toEqual(['42', 'signed']);
+  });
+});

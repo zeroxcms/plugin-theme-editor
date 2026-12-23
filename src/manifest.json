@@ -6,6 +6,7 @@
   "i18n": true,
   "autoTenant": true,
   "filePrefixes": ["themes/"],
+  "capabilities": ["reveal:*"],
   "tenantVars": [
     "GITHUB_APP_ID",
     "GITHUB_APP_SLUG",

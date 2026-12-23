@@ -82,6 +82,7 @@
         "publish_title": "發佈至 CMS 媒體儲存桶",
         "publish_push": "發佈並推送",
         "publish": "發佈",
+        "needs_approval": "此頁面的名稱及聯絡資料已隱藏。請管理員在「外掛程式 → Theme Editor → 頁面類型」為 {type} 批准「查看真實姓名及聯絡資料」。儲存時會保留隱藏的內容。",
         "pending_push": "有 {count} 個模板包含尚未寫入主題的編輯變更。發佈會將變更寫入主題，並在同一步驟提交至 {target}。",
         "pending_bucket": "有 {count} 個模板包含尚未寫入主題的編輯變更。發佈會將變更寫入主題自己的檔案。",
         "cms_page": "CMS 頁面",

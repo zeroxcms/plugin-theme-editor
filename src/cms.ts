@@ -5,10 +5,33 @@ import {
   type CmsPage,
 } from '@lionrockjs/worker-cms-plugin';
 import { PLUGIN_ID } from './constants';
+import type { Viewer } from './permissions';
 import type { ContentMeta, PluginEnv } from './types';
 
-export function cmsClient(env: PluginEnv): CmsClient {
-  return new CmsClient(env, PLUGIN_ID);
+/** The CMS masked this page's name and contact details. No real slug holds asterisks. */
+export const isHidden = (page: CmsPage): boolean => page.slug === '***';
+
+/** Real contact details are for `viewer` alone, and only when they may see them. */
+export function cmsClient(env: PluginEnv, viewer: Viewer): CmsClient {
+  return new CmsClient({
+    cmsUrl: env.CMS_URL,
+    pluginSecret: env.PLUGIN_SECRET,
+    pluginId: PLUGIN_ID,
+    fetcher: (input, init) => {
+      const headers = new Headers(init?.headers);
+      for (const [name, value] of Object.entries(viewerHeaders(viewer))) headers.set(name, value);
+      // Every call carries the plugin secret, so a redirect is never followed.
+      return fetch(input, { ...init, headers, redirect: 'manual' });
+    },
+  });
+}
+
+function viewerHeaders(viewer: Viewer): Record<string, string> {
+  return {
+    ...(viewer.id ? { 'x-acting-user-id': viewer.id } : {}),
+    ...(viewer.id && viewer.token ? { 'x-acting-user-token': viewer.token } : {}),
+    ...(viewer.canRevealPii ? {} : { 'x-mask-style': 'partial' }),
+  };
 }
 
 export async function contentMeta(env: PluginEnv): Promise<ContentMeta> {
@@ -25,11 +48,13 @@ export async function contentMeta(env: PluginEnv): Promise<ContentMeta> {
   };
 }
 
+/** Every page the picker offers. Partly hidden names are enough to pick one by. */
 export async function listReadablePages(
   env: PluginEnv,
   meta: ContentMeta,
+  viewer: Viewer,
 ): Promise<CmsPage[]> {
-  const cms = cmsClient(env);
+  const cms = cmsClient(env, { ...viewer, canRevealPii: false });
   const results = await Promise.all(meta.page_types.map(async (pageType) => {
     const { pages } = await cms.list(pageType, { limit: 500 });
     return pages;
@@ -44,7 +69,7 @@ export async function updatePageLect(
   env: PluginEnv,
   pageId: number,
   lect: Record<string, unknown>,
-  userId = '',
+  viewer: Viewer,
 ): Promise<CmsPage> {
   const path = `/pages/${pageId}`;
   const body = await cmsJson<{ page: CmsPage }>(
@@ -52,7 +77,7 @@ export async function updatePageLect(
     'PATCH',
     path,
     { lect, version_action: 'theme-editor' },
-    userId,
+    viewer,
   );
   return body.page;
 }
@@ -62,7 +87,7 @@ async function cmsJson<T>(
   method: string,
   path: string,
   body?: unknown,
-  userId = '',
+  viewer?: Viewer,
 ): Promise<T> {
   if (!env.CMS_URL || !env.PLUGIN_SECRET) throw new CmsNotConfiguredError();
   const response = await fetch(`${env.CMS_URL.replace(/\/+$/, '')}/__cms${path}`, {
@@ -70,10 +95,11 @@ async function cmsJson<T>(
     headers: {
       'x-plugin-id': PLUGIN_ID,
       'x-plugin-secret': env.PLUGIN_SECRET,
-      ...(userId ? { 'x-acting-user-id': userId } : {}),
+      ...(viewer ? viewerHeaders(viewer) : {}),
       ...(body === undefined ? {} : { 'content-type': 'application/json' }),
     },
     body: body === undefined ? undefined : JSON.stringify(body),
+    redirect: 'manual',
   });
   if (!response.ok) {
     const error = await response.json<{ error?: string }>()

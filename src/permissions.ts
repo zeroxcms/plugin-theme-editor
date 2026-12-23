@@ -24,6 +24,22 @@ export function themeEditorAccessForRequest(request: Request): ThemeEditorAccess
   };
 }
 
+/** The signed-in user as the CMS needs them: who, its signed proof, and whether they may see personal data. */
+export interface Viewer {
+  id: string;
+  token: string;
+  canRevealPii: boolean;
+}
+
+export function viewerFor(request: Request): Viewer {
+  const user = cmsUser(request) as { acting_token?: unknown; pii_reveal?: unknown } | null;
+  return {
+    id: actingUserId(request),
+    token: typeof user?.acting_token === 'string' ? user.acting_token : '',
+    canRevealPii: user?.pii_reveal === true,
+  };
+}
+
 export function actingUserId(request: Request): string {
   const user = cmsUser(request);
   if (!user) return '';
@@ -39,7 +55,8 @@ export function actingUser(request: Request): { id: string; name: string } {
   const user = cmsUser(request) as { id?: unknown; name?: unknown } | null;
   return {
     id: actingUserId(request),
-    name: typeof user?.name === 'string' ? user.name : '',
+    // The host sends `***`, which names nobody.
+    name: typeof user?.name === 'string' && !user.name.includes('***') ? user.name : '',
   };
 }
 

@@ -129,6 +129,12 @@ For local single-tenant development:
    settings. The manifest requests `"*"`, but the Worker enumerates the
    concrete approved types returned by `/__cms/content-meta`; it never sends
    `"*"` as an actual page type.
+   Also approve **See real names and contact details** for the page types whose
+   contact details belong on the site, such as `site_settings`. The CMS hides
+   emails, phone numbers and the names beside them until then, so previews and
+   fields show `***`. Only the page being edited and its preview are shown in
+   full, and only to users with `pii:reveal`; the page picker shows partly hidden
+   names. Saving keeps values that were hidden.
 6. Approve `/assets/theme-editor.js` and `/assets/theme-preview.js`. The first
    composes the inspector from the page `lect` already in the client view; the
    second draws the preview into the frame. Without the second the frame stays

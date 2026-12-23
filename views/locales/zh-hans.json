@@ -82,6 +82,7 @@
         "publish_title": "发布到 CMS 媒体存储桶",
         "publish_push": "发布并推送",
         "publish": "发布",
+        "needs_approval": "此页面的名称及联系资料已隐藏。请管理员在“插件 → Theme Editor → 页面类型”为 {type} 批准“查看真实姓名及联系资料”。保存时会保留隐藏的内容。",
         "pending_push": "有 {count} 个模板包含尚未写入主题的编辑更改。发布会将更改写入主题，并在同一步骤提交到 {target}。",
         "pending_bucket": "有 {count} 个模板包含尚未写入主题的编辑更改。发布会将更改写入主题自己的文件。",
         "cms_page": "CMS 页面",

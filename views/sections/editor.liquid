@@ -90,6 +90,10 @@
     </p>
   {% endif %}
 
+  {% if revealType != blank %}
+    <p class="mb-4 rounded-lg border border-yellow-200 bg-yellow-50 px-4 py-3 text-sm text-yellow-800">{{ "plugins.theme-editor.editor.needs_approval" | t: "This page's name and contact details are hidden. Ask an administrator to approve “See real names and contact details” for {type} under Plugins → Theme Editor → Page types. Saving keeps the hidden values." | replace: "{type}", revealType }}</p>
+  {% endif %}
+
   {% if flash != blank %}
     <p class="mb-4 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">{{ flash }}</p>
   {% endif %}

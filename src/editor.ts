@@ -6,8 +6,8 @@ import {
   type CmsPage,
 } from '@lionrockjs/worker-cms-plugin';
 import { ADMIN_BASE, PLUGIN_ID } from './constants';
-import { actingUser, actingUserId, forbidden, type ThemeEditorAccess } from './permissions';
-import { cmsClient, contentMeta, listReadablePages, updatePageLect } from './cms';
+import { actingUser, actingUserId, forbidden, viewerFor, type ThemeEditorAccess, type Viewer } from './permissions';
+import { cmsClient, contentMeta, isHidden, listReadablePages, updatePageLect } from './cms';
 import { themeBundle } from './theme/bundle';
 import {
   applyEditorFields,
@@ -98,7 +98,7 @@ export async function handleThemeEditorAdmin(
         headers: { 'cache-control': 'no-store' },
       });
     }
-    if (segments[1] === 'data') return previewData(env, url, theme);
+    if (segments[1] === 'data') return previewData(env, url, theme, viewerFor(request));
     return preview(theme);
   }
 
@@ -133,7 +133,7 @@ export async function handleThemeEditorAdmin(
   // the client-side selection and reloaded.
   if (section === 'section-schema') {
     if (!access.canView) return forbidden();
-    return sectionSchemaPanel(env, url, access);
+    return sectionSchemaPanel(env, url, access, viewerFor(request));
   }
 
   // Read and clear the override layer. A Worker cannot write to the theme's
@@ -216,7 +216,7 @@ export async function handleThemeEditorAdmin(
     if (!access.canView) return forbidden();
     const theme = await themeFromId(env, url.searchParams.get('theme'));
     if (!theme) return redirect(ADMIN_BASE);
-    return editor(env, url, access, theme, actingUser(request));
+    return editor(env, url, access, theme, actingUser(request), viewerFor(request));
   }
 
   return redirect(ADMIN_BASE);
@@ -326,10 +326,15 @@ async function editor(
   access: ThemeEditorAccess,
   theme: ThemeDefinition,
   user: { id: string; name: string },
+  viewer: Viewer,
 ): Promise<Response> {
   const meta = await contentMeta(env);
-  const pages = await listReadablePages(env, meta);
-  const selectedPage = selectedPageFrom(url, pages);
+  const pages = await listReadablePages(env, meta, viewer);
+  let selectedPage = selectedPageFrom(url, pages);
+  // The page being edited shows its real contact details to someone who may see them.
+  if (selectedPage && isHidden(selectedPage) && viewer.canRevealPii) {
+    selectedPage = await cmsClient(env, viewer).get(selectedPage.id);
+  }
   const store = themeStore(env, theme);
   const templates = await themeTemplates(env, theme, store);
   const selectedTemplate = selectThemeTemplate(
@@ -498,6 +503,8 @@ async function editor(
     orphanBlocks,
     hasOrphanBlocks: orphanBlocks.length > 0,
     selectedPage,
+    // Still hidden from someone who may see it: this plugin needs its approval.
+    revealType: selectedPage && viewer.canRevealPii && isHidden(selectedPage) ? selectedPage.page_type : '',
     pageHref,
     language,
     languages: meta.languages.map((code) => ({ code, selected: code === language })),
@@ -598,11 +605,13 @@ async function previewData(
   env: PluginEnv,
   url: URL,
   theme: ThemeDefinition,
+  viewer: Viewer,
 ): Promise<Response> {
   const id = positiveInt(url.searchParams.get('page_id'));
   if (!id) return Response.json({ error: 'page_id required' }, { status: 400 });
 
-  const [meta, page] = await Promise.all([contentMeta(env), cmsClient(env).get(id)]);
+  const cms = cmsClient(env, viewer);
+  const [meta, page] = await Promise.all([contentMeta(env), cms.get(id)]);
   const store = themeStore(env, theme);
   const templates = await themeTemplates(env, theme, store);
   const selectedTemplate = selectThemeTemplate(
@@ -620,7 +629,6 @@ async function previewData(
   }
   const language = selectedLanguage(url, meta.languages, meta.default_language);
   const selectedBlock = selectedBlockFrom(url, page);
-  const cms = cmsClient(env);
   const [settingsResult, resourceResult] = await Promise.all([
     meta.page_types.includes('site_settings')
       ? cms.list('site_settings', { limit: 1 }).catch(() => ({ pages: [], total: 0 }))
@@ -676,6 +684,7 @@ async function sectionSchemaPanel(
   env: PluginEnv,
   url: URL,
   access: ThemeEditorAccess,
+  viewer: Viewer,
 ): Promise<Response> {
   const theme = await themeFromId(env, url.searchParams.get('theme'));
   if (!theme) return Response.json({ ok: false, message: 'Theme not found.' }, { status: 404 });
@@ -701,7 +710,7 @@ async function sectionSchemaPanel(
   // One page, not the whole readable list: this answers a panel switch, and a
   // page the caller cannot read simply yields no values to show beneath the
   // bindings rather than failing the request.
-  const page = pageId ? await cmsClient(env).get(pageId).catch(() => null) : null;
+  const page = pageId ? await cmsClient(env, viewer).get(pageId).catch(() => null) : null;
   const requestedBlock = positiveOrZeroInt(url.searchParams.get('block'));
   const selectedBlock = blockIndexOnPage(page, requestedBlock ?? activeSection?.blockIndex ?? null);
 
@@ -1496,7 +1505,8 @@ async function save(request: Request, env: PluginEnv): Promise<Response> {
       : new Response('Invalid page id.', { status: 400 });
   }
 
-  const page = await cmsClient(env).get(pageId);
+  const viewer = viewerFor(request);
+  const page = await cmsClient(env, viewer).get(pageId);
   const store = themeStore(env, theme);
   const templates = await themeTemplates(env, theme, store);
   const selectedTemplate = selectThemeTemplate(
@@ -1510,7 +1520,7 @@ async function save(request: Request, env: PluginEnv): Promise<Response> {
       : new Response('Theme template not found.', { status: 404 });
   }
   const lect = applyEditorFields(page.lect ?? {}, form);
-  await updatePageLect(env, pageId, lect, actingUserId(request));
+  await updatePageLect(env, pageId, lect, viewer);
 
   const language = formString(form.get('language')) || 'mis';
   const block = positiveOrZeroInt(form.get('block'));

@@ -82,6 +82,7 @@
         "publish_title": "Publish to the CMS media bucket",
         "publish_push": "Publish & push",
         "publish": "Publish",
+        "needs_approval": "This page's name and contact details are hidden. Ask an administrator to approve “See real names and contact details” for {type} under Plugins → Theme Editor → Page types. Saving keeps the hidden values.",
         "pending_push": "{count} template(s) have editor changes that are not in the theme yet. Publishing writes them into the theme and commits them to {target} in one step.",
         "pending_bucket": "{count} template(s) have editor changes that are not in the theme yet. Publishing writes them into the theme's own files.",
         "cms_page": "CMS page",
